@@ -1,0 +1,32 @@
+version: 2
+models:
+  - name: dim_date
+    columns: [{name: date_key, data_tests: [unique, not_null]}]
+  - name: dim_airports
+    columns: [{name: airport_key, data_tests: [unique, not_null]}]
+  - name: dim_airlines
+    columns: [{name: airline_key, data_tests: [unique, not_null]}]
+  - name: dim_runways
+    columns: [{name: runway_key, data_tests: [unique, not_null]}]
+  - name: fact_historical_flights
+    description: One scheduled flight leg from BTS. Not joined to live ADS-B flights (other period).
+    columns:
+      - name: date_key
+        data_tests: [not_null, {relationships: {arguments: {to: ref('dim_date'), field: date_key}}}]
+      - name: airline_key
+        data_tests: [not_null, {relationships: {arguments: {to: ref('dim_airlines'), field: airline_key}}}]
+      - name: origin_key
+        data_tests: [not_null, {relationships: {arguments: {to: ref('dim_airports'), field: airport_key}}}]
+      - name: dest_key
+        data_tests: [not_null, {relationships: {arguments: {to: ref('dim_airports'), field: airport_key}}}]
+  - name: fact_coordination_events
+    columns:
+      - name: alert_id
+        data_tests: [unique, not_null]
+      - name: airport_key
+        data_tests: [not_null, {relationships: {arguments: {to: ref('dim_airports'), field: airport_key}}}]
+      - name: runway_key
+        data_tests: [{relationships: {arguments: {to: ref('dim_runways'), field: runway_key}}}]
+      - name: alert_type
+        data_tests:
+          - accepted_values: {arguments: {values: [RUNWAY_UNAVAILABLE, SLOT_CONFLICT, ETA_CONFLICT, CONGESTION, HOLDING_PATTERN]}}

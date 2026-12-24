@@ -1,0 +1,302 @@
+# Profiles: core (always first), streaming, lakehouse, auxiliary, lineage. See README.md for the order.
+name: atc
+
+x-s3: &s3
+  AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+  AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+  AWS_REGION: us-east-1
+
+x-app: &app
+  POSTGRES_DSN: host=postgres dbname=ops user=atc password=${POSTGRES_PASSWORD}
+  KAFKA_BOOTSTRAP: kafka1:19092,kafka2:19092,kafka3:19092
+  TRINO_HOST: trino
+  ARRIVAL_RUNWAYS: ${ARRIVAL_RUNWAYS:-KSAN_27}
+
+x-kafka: &kafka
+  image: apache/kafka:4.3.1
+  profiles: [core]
+  mem_limit: 640m
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 >/dev/null 2>&1"]
+    interval: 10s
+    timeout: 10s
+    retries: 20
+
+x-kafka-env: &kafka-env
+  CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka1:29093,2@kafka2:29093,3@kafka3:29093
+  KAFKA_LISTENERS: INTERNAL://:19092,CONTROLLER://:29093
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_LOG_DIRS: /var/lib/kafka/data  # the image default is /tmp, which is lost with the container
+  KAFKA_HEAP_OPTS: -Xms192m -Xmx256m
+
+services:
+  # ------------------------------------------------------------ core
+  kafka1:
+    <<: *kafka
+    environment: {<<: *kafka-env, KAFKA_NODE_ID: 1, KAFKA_ADVERTISED_LISTENERS: "INTERNAL://kafka1:19092"}
+    volumes: [kafka1:/var/lib/kafka/data]
+  kafka2:
+    <<: *kafka
+    environment: {<<: *kafka-env, KAFKA_NODE_ID: 2, KAFKA_ADVERTISED_LISTENERS: "INTERNAL://kafka2:19092"}
+    volumes: [kafka2:/var/lib/kafka/data]
+  kafka3:
+    <<: *kafka
+    environment: {<<: *kafka-env, KAFKA_NODE_ID: 3, KAFKA_ADVERTISED_LISTENERS: "INTERNAL://kafka3:19092"}
+    volumes: [kafka3:/var/lib/kafka/data]
+
+  kafka-init:
+    image: apache/kafka:4.3.1
+    profiles: [core]
+    depends_on:
+      kafka1: {condition: service_healthy}
+      kafka2: {condition: service_healthy}
+      kafka3: {condition: service_healthy}
+    entrypoint: ["/bin/bash", "/init.sh"]
+    volumes: ["./ingestion/create_topics.sh:/init.sh:ro"]
+
+  postgres:
+    image: postgres:18.6
+    profiles: [core]
+    environment:
+      POSTGRES_USER: atc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ops
+    command: [postgres, -c, wal_level=logical, -c, max_replication_slots=4, -c, max_wal_senders=4,
+              -c, max_slot_wal_keep_size=2GB, -c, max_connections=150]
+    ports: ["127.0.0.1:5434:5432"]
+    volumes:
+      - ./ingestion/sql:/docker-entrypoint-initdb.d:ro
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # TCP on purpose: the temporary server used during init only listens on the socket
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U atc -d ops"]
+      interval: 5s
+      retries: 30
+    mem_limit: 512m
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.44
+    profiles: [core]
+    command: server -dir=/data -ip=seaweedfs -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=256 -volume.max=100 -s3 -s3.port=8333
+    environment: *s3
+    volumes: [seaweedfs:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9333/cluster/status >/dev/null && wget -qO- http://localhost:8888/ >/dev/null"]
+      interval: 5s
+      retries: 30
+    mem_limit: 1g
+
+  bucket-init:
+    image: chrislusf/seaweedfs:4.44
+    profiles: [core]
+    depends_on: {seaweedfs: {condition: service_healthy}}
+    entrypoint: ["/bin/sh", "-c", "echo 's3.bucket.create -name warehouse' | weed shell -master=seaweedfs:9333"]
+
+  iceberg-rest:
+    image: apache/iceberg-rest-fixture:1.10.1
+    profiles: [core]
+    user: "0"
+    depends_on: {bucket-init: {condition: service_completed_successfully}}
+    environment:
+      <<: *s3
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://seaweedfs:8333
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      CATALOG_URI: jdbc:sqlite:file:/catalog/catalog.db
+      CATALOG_CLIENTS: "1"  # with 2 SQLite connections a stuck reader on one blocks every commit on the other
+      JAVA_TOOL_OPTIONS: -Xmx256m
+    volumes: [catalog:/catalog]
+    restart: unless-stopped
+    mem_limit: 512m
+
+  # ------------------------------------------------------------ streaming
+  connect:
+    image: quay.io/debezium/connect:3.6.3.Final
+    profiles: [streaming]
+    environment:
+      BOOTSTRAP_SERVERS: kafka1:19092,kafka2:19092,kafka3:19092
+      GROUP_ID: atc-connect
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      CONNECT_CONFIG_PROVIDERS: env
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
+      CDC_PASSWORD: ${POSTGRES_PASSWORD}
+      HEAP_OPTS: -Xms256m -Xmx384m
+    ports: ["127.0.0.1:8083:8083"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8083/connectors"]
+      interval: 10s
+      retries: 30
+    restart: unless-stopped
+    mem_limit: 1g
+
+  connect-init:
+    image: quay.io/debezium/connect:3.6.3.Final
+    profiles: [streaming]
+    depends_on: {connect: {condition: service_healthy}}
+    entrypoint: ["curl", "-fsS", "-X", "PUT", "-H", "Content-Type: application/json",
+                 "--data", "@/ops-cdc.json", "http://connect:8083/connectors/ops-cdc/config"]
+    volumes: ["./ingestion/connectors/ops-cdc.json:/ops-cdc.json:ro"]
+
+  # One-off scenarios: docker compose run --rm sim close KSAN_27
+  sim:
+    image: atc/tools
+    profiles: [jobs]
+    entrypoint: ["python", "/app/ingestion/simulate.py"]
+    environment: *app
+    volumes: ["./ingestion:/app/ingestion:ro", "./data:/app/data:ro"]
+
+  producer:
+    build: ./analytics
+    image: atc/tools
+    profiles: [streaming]
+    command: python /app/ingestion/producer.py
+    environment:
+      <<: *app
+      MODE: ${MODE}
+      POLL_SECONDS: ${POLL_SECONDS}
+      SYNTHETIC: ${SYNTHETIC}
+      OPENSKY_CLIENT_ID: ${OPENSKY_CLIENT_ID}
+      OPENSKY_CLIENT_SECRET: ${OPENSKY_CLIENT_SECRET}
+      ADSB_DIR: /app/data/adsb
+    volumes: ["./ingestion:/app/ingestion:ro", "./data:/app/data"]
+    restart: unless-stopped
+    mem_limit: 256m
+
+  spark-stream:
+    build: ./lakehouse
+    image: atc/spark
+    profiles: [streaming]
+    user: "0"
+    command: /opt/spark/bin/spark-submit --master local[4] --driver-memory 1g --py-files /app/streaming/rules.py /app/streaming/stream.py
+    environment: {<<: [*app, *s3]}
+    ports: ["127.0.0.1:4040:4040"]
+    volumes: ["./streaming:/app/streaming:ro", "checkpoints:/checkpoints"]
+    restart: unless-stopped
+    mem_limit: 3g
+
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.0
+    profiles: [ui]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: atc
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka1:19092,kafka2:19092,kafka3:19092
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: debezium
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://connect:8083
+      JAVA_OPTS: -Xmx256m
+    ports: ["127.0.0.1:8090:8080"]
+    mem_limit: 512m
+
+  # ------------------------------------------------------------ lakehouse
+  trino:
+    image: trinodb/trino:483
+    profiles: [lakehouse]
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+    ports: ["127.0.0.1:8085:8080"]
+    volumes:
+      - ./trino/catalog:/etc/trino/catalog:ro
+      - ./trino/jvm.config:/etc/trino/jvm.config:ro
+      - ./trino/config.properties:/etc/trino/config.properties:ro
+    mem_limit: 3g
+
+  # One-off batch jobs and tests: docker compose run --rm spark /app/lakehouse/batch.py ...
+  spark:
+    image: atc/spark
+    profiles: [jobs]
+    user: "0"
+    entrypoint: ["/opt/spark/bin/spark-submit", "--master", "local[4]", "--driver-memory", "2g"]
+    environment: {<<: [*app, *s3]}
+    volumes: ["./lakehouse:/app/lakehouse:ro", "./streaming:/app/streaming:ro", "./data:/app/data", "./docs:/app/docs"]
+    mem_limit: 3500m
+
+  # ------------------------------------------------------------ auxiliary
+  dashboard:
+    image: atc/tools
+    profiles: [auxiliary]
+    command: streamlit run /app/dashboard/app.py --server.port 8501 --server.headless true --browser.gatherUsageStats false
+    environment: *app
+    volumes: ["./analytics/dashboard:/app/dashboard:ro", "./data/reference:/app/reference:ro"]
+    ports: ["127.0.0.1:8501:8501"]
+    restart: unless-stopped
+    mem_limit: 512m
+
+  airflow:
+    build: {context: ./analytics/airflow, additional_contexts: {spark: "service:spark-stream"}}
+    image: atc/airflow
+    profiles: [auxiliary]
+    user: "50000:0"
+    command: standalone
+    environment:
+      <<: [*app, *s3]
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://atc:${POSTGRES_PASSWORD}@postgres/airflow
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__PARALLELISM: 1
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+      AIRFLOW__API__SECRET_KEY: ${AIRFLOW_SECRET}
+      AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_SECRET}
+      AIRFLOW__API__WORKERS: 1
+      OPENLINEAGE_URL: ${OPENLINEAGE_URL:-}
+      OPENLINEAGE_NAMESPACE: atc
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+    ports: ["127.0.0.1:8080:8080"]
+    volumes:
+      - ./analytics/airflow/dags:/opt/airflow/dags:ro
+      - ./analytics:/app/analytics
+      - ./lakehouse:/app/lakehouse:ro
+      - ./data:/app/data
+    restart: unless-stopped
+    mem_limit: 4g
+
+  superset:
+    build: ./analytics/superset
+    image: atc/superset
+    profiles: [auxiliary]
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY}
+      ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD}
+      DB_URI: postgresql+psycopg2://atc:${POSTGRES_PASSWORD}@postgres/superset
+    ports: ["127.0.0.1:8088:8088"]
+    mem_limit: 1g
+
+  # ------------------------------------------------------------ lineage
+  marquez:
+    image: marquezproject/marquez:0.50.0
+    profiles: [lineage]
+    environment:
+      MARQUEZ_CONFIG: /marquez.yml
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      JAVA_OPTS: -Xmx384m
+    volumes: ["./analytics/marquez.yml:/marquez.yml:ro"]
+    ports: ["127.0.0.1:5000:5000"]
+    mem_limit: 640m
+
+  marquez-web:
+    image: marquezproject/marquez-web:0.50.0
+    profiles: [lineage]
+    environment: {MARQUEZ_HOST: marquez, MARQUEZ_PORT: 5000, WEB_PORT: 3000}
+    ports: ["127.0.0.1:3001:3000"]
+    mem_limit: 256m
+
+volumes:
+  kafka1:
+  kafka2:
+  kafka3:
+  postgres:
+  seaweedfs:
+  catalog:
+  checkpoints:

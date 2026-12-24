@@ -1,0 +1,85 @@
+"""Create the Trino connection, datasets, charts and the OTP dashboard. Safe to run again.
+
+docker compose exec superset /app/.venv/bin/python /app/bootstrap.py
+"""
+import json
+
+from superset.app import create_app
+
+app = create_app()
+with app.app_context():
+    from superset import db
+    from superset.connectors.sqla.models import SqlaTable, SqlMetric
+    from superset.models.core import Database
+    from superset.models.dashboard import Dashboard
+    from superset.models.slice import Slice
+
+    def get(model, **key):
+        obj = db.session.query(model).filter_by(**key).first()
+        if not obj:
+            obj = model(**key)
+            db.session.add(obj)
+        return obj
+
+    lake = get(Database, database_name="Lakehouse (Trino)")
+    lake.set_sqlalchemy_uri("trino://superset@trino:8080/lake")
+    db.session.flush()
+
+    def dataset(name, sql, metrics):
+        t = get(SqlaTable, table_name=name)
+        t.database, t.schema, t.sql = lake, "gold", sql
+        db.session.flush()
+        t.fetch_metadata()
+        have = {m.metric_name: m for m in t.metrics}
+        for k, v in metrics.items():
+            if k in have:
+                have[k].expression = v
+            else:
+                t.metrics.append(SqlMetric(metric_name=k, expression=v))
+        db.session.flush()
+        return t
+
+    flights = dataset("flights", """SELECT f.flight_date, f.scheduled_departure_hour, f.on_time, f.cancelled, f.propagated_delay_min,
+        a.airline_name, f.origin_iata, f.origin_iata || '-' || f.dest_iata AS route
+        FROM lake.gold.fact_historical_flights f JOIN lake.gold.dim_airlines a USING (airline_key)""",
+        {"otp": "100 * avg(CAST(on_time AS integer) * 1e0)", "flights": "count(*)", "propagated": "avg(propagated_delay_min) FILTER (WHERE NOT cancelled)"})
+    causes = dataset("delay_causes", """SELECT flight_date, cause, minutes FROM lake.gold.fact_historical_flights CROSS JOIN UNNEST(
+        ARRAY['Hãng bay', 'Thời tiết', 'Không lưu (NAS)', 'An ninh', 'Máy bay đến trễ'],
+        ARRAY[carrier_delay_min, weather_delay_min, nas_delay_min, security_delay_min, late_aircraft_delay_min]) AS t(cause, minutes)
+        WHERE minutes > 0""", {"hours": "sum(minutes) / 60"})
+
+    def chart(name, viz, table, **params):
+        s = get(Slice, slice_name=name)
+        s.viz_type, s.datasource_type, s.datasource_id, s.datasource_name = viz, "table", table.id, table.table_name
+        s.params = json.dumps({"datasource": f"{table.id}__table", "viz_type": viz, "row_limit": 1000, "adhoc_filters": [],
+                               "time_range": "No filter", **params})
+        s.query_context = None
+        return s
+
+    bar = dict(orientation="horizontal", x_axis_sort_asc=True)
+    charts = [
+        chart("OTP theo ngày (%)", "echarts_timeseries_line", flights, x_axis="flight_date", time_grain_sqla="P1D", metrics=["otp"], groupby=[]),
+        chart("OTP theo hãng (%)", "echarts_timeseries_bar", flights, x_axis="airline_name", metrics=["otp"], groupby=[], **bar),
+        chart("Nguyên nhân trễ (giờ)", "echarts_timeseries_bar", causes, x_axis="cause", metrics=["hours"], groupby=[], **bar),
+        chart("Trễ dây chuyền theo giờ (phút/chuyến)", "echarts_timeseries_line", flights, x_axis="scheduled_departure_hour",
+              metrics=["propagated"], groupby=[]),
+        chart("20 chặng đông nhất", "table", flights, query_mode="aggregate", groupby=["route"], metrics=["flights", "otp"],
+              row_limit=20, order_desc=True, timeseries_limit_metric="flights"),
+    ]
+    db.session.flush()
+    dash = get(Dashboard, dashboard_title="Hiệu suất khai thác (BTS)")
+    dash.slug, dash.published, dash.slices = "otp", True, charts
+    pos = {"DASHBOARD_VERSION_KEY": "v2", "ROOT_ID": {"type": "ROOT", "id": "ROOT_ID", "children": ["GRID_ID"]},
+           "GRID_ID": {"type": "GRID", "id": "GRID_ID", "children": [], "parents": ["ROOT_ID"]}}
+    for i in range(0, len(charts), 2):
+        row = f"ROW-{i}"
+        pos["GRID_ID"]["children"].append(row)
+        pair = charts[i:i + 2]
+        pos[row] = {"type": "ROW", "id": row, "children": [f"CHART-{c.id}" for c in pair], "parents": ["ROOT_ID", "GRID_ID"],
+                    "meta": {"background": "BACKGROUND_TRANSPARENT"}}
+        for c in pair:
+            pos[f"CHART-{c.id}"] = {"type": "CHART", "id": f"CHART-{c.id}", "children": [], "parents": ["ROOT_ID", "GRID_ID", row],
+                                    "meta": {"chartId": c.id, "width": 12 // len(pair), "height": 50, "sliceName": c.slice_name}}
+    dash.position_json = json.dumps(pos)
+    db.session.commit()
+    print("dashboard: http://localhost:8088/superset/dashboard/otp/")

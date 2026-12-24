@@ -1,0 +1,6 @@
+dbt-core==1.12.*
+dbt-trino==1.12.0
+great-expectations==1.24.*
+trino[sqlalchemy]
+openlineage-dbt==1.56.0
+psycopg2-binary==2.9.11

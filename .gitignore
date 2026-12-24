@@ -1,0 +1,7 @@
+.env
+data/
+__pycache__/
+analytics/dbt/target/
+analytics/dbt/logs/
+analytics/dbt/dbt_packages/
+.user.yml

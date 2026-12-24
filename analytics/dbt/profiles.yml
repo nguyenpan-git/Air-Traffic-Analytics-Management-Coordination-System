@@ -1,0 +1,12 @@
+atc:
+  target: lake
+  outputs:
+    lake:
+      type: trino
+      method: none
+      user: dbt
+      host: "{{ env_var('TRINO_HOST', 'trino') }}"
+      port: 8080
+      database: lake
+      schema: gold
+      threads: 2

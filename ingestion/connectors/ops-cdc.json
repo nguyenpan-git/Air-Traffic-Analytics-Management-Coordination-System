@@ -1,0 +1,21 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "database.hostname": "postgres",
+  "database.port": "5432",
+  "database.user": "atc",
+  "database.password": "${env:CDC_PASSWORD}",
+  "database.dbname": "ops",
+  "topic.prefix": "ops",
+  "plugin.name": "pgoutput",
+  "slot.name": "ops_slot",
+  "publication.name": "ops_pub",
+  "publication.autocreate.mode": "disabled",
+  "table.include.list": "public.runway_status,public.flight_schedules,public.runway_slots,public.gate_assignments",
+  "snapshot.mode": "initial",
+  "tombstones.on.delete": "true",
+  "heartbeat.interval.ms": "10000",
+  "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "key.converter.schemas.enable": "false",
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "value.converter.schemas.enable": "false"
+}
