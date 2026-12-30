@@ -1,6 +1,7 @@
 """Evidence checks. Usage: verify.py bronze | silver | timetravel
 
-bronze      every offset up to the newest one in bronze is there exactly once (run it after killing spark-stream)
+bronze      every offset up to the newest one in bronze is there exactly once (run it after killing spark-stream).
+            Gaps listed in data/known_gaps.txt ("topic partition first last" per line) are shown but accepted
 silver      CDC silver tables equal the PostgreSQL source tables, including deletes
 timetravel  position count now and in an older snapshot
 """
@@ -12,10 +13,24 @@ from pyspark.sql import SparkSession
 spark = SparkSession.builder.appName("verify").getOrCreate()
 ok = True
 if sys.argv[1] == "bronze":
+    known = set()
+    path = os.path.join(os.environ.get("DATA_DIR", "/app/data"), "known_gaps.txt")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            known = {tuple(line.split()) for line in f if line.strip()}
+    gaps = spark.sql("""SELECT topic, partition, prev + 1 AS first, offset - 1 AS last FROM (SELECT topic, partition, offset,
+        lag(offset) OVER (PARTITION BY topic, partition ORDER BY offset) AS prev FROM lake.bronze.kafka_events)
+        WHERE offset > prev + 1 ORDER BY 1, 2, 3""").collect()
+    bad = set()
+    for g in gaps:
+        accepted = tuple(map(str, g)) in known
+        if not accepted:
+            bad.add((g.topic, g.partition))
+        print("KNOWN GAP" if accepted else "GAP", g.topic, g.partition, f"offsets={g.first}..{g.last}")
     rows = spark.sql("""SELECT topic, partition, count(*) AS n, count(DISTINCT offset) AS distinct_n, min(offset) AS lo, max(offset) AS hi
         FROM lake.bronze.kafka_events GROUP BY 1, 2 ORDER BY 1, 2""").collect()
     for r in rows:
-        good = r.n == r.distinct_n == r.hi - r.lo + 1
+        good = r.n == r.distinct_n and (r.topic, r.partition) not in bad
         ok &= good
         print("OK  " if good else "FAIL", r.topic, r.partition, f"rows={r.n} distinct={r.distinct_n} offsets={r.lo}..{r.hi}")
 elif sys.argv[1] == "silver":

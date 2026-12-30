@@ -10,7 +10,7 @@ x-app: &app
   POSTGRES_DSN: host=postgres dbname=ops user=atc password=${POSTGRES_PASSWORD}
   KAFKA_BOOTSTRAP: kafka1:19092,kafka2:19092,kafka3:19092
   TRINO_HOST: trino
-  ARRIVAL_RUNWAYS: ${ARRIVAL_RUNWAYS:-KSAN_27}
+  ARRIVAL_RUNWAYS: ${ARRIVAL_RUNWAYS:-KSAN_27,KLAX_24R,KLAX_25L}
 
 x-kafka: &kafka
   image: apache/kafka:4.3.1

@@ -197,7 +197,9 @@ def main():
 
     def kafka(topics):
         return (spark.readStream.format("kafka").option("kafka.bootstrap.servers", KAFKA).option("subscribe", topics)
-                .option("startingOffsets", "earliest").option("maxOffsetsPerTrigger", 20000).load()
+                .option("startingOffsets", "earliest").option("maxOffsetsPerTrigger", 20000)
+                # false only for one recovery run, after Kafka deleted records that were never read
+                .option("failOnDataLoss", os.environ.get("FAIL_ON_DATA_LOSS", "true")).load()
                 .selectExpr("topic", "partition", "offset", "timestamp AS kafka_ts", "CAST(key AS STRING) AS key",
                             "CAST(value AS STRING) AS value"))
 

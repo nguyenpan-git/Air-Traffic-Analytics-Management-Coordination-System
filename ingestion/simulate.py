@@ -43,9 +43,12 @@ def seed(cur):
     now = datetime.now(timezone.utc)
     for airport, used in ARRIVALS.items():
         # Slots start 5 minutes from now
-        cur.execute("""SELECT callsign FROM serving.aircraft_latest
+        # Search areas can overlap (KSAN/KLAX): an aircraft goes to the airport it approaches, else the nearer one
+        cur.execute("""SELECT callsign FROM serving.aircraft_latest a
             WHERE airport = %s AND NOT on_ground AND callsign ~ '^[A-Z]{3}[0-9]' AND source <> 'synthetic'
               AND event_ts > now() - interval '2 minutes'
+              AND NOT EXISTS (SELECT 1 FROM serving.aircraft_latest o WHERE o.icao24 = a.icao24 AND o.airport <> a.airport
+                AND o.event_ts > now() - interval '2 minutes' AND (o.inbound, -o.distance_km) > (a.inbound, -a.distance_km))
             ORDER BY inbound DESC, distance_km LIMIT 16""", (airport,))
         flights = [r[0] for r in cur.fetchall()]
         for i, callsign in enumerate(flights):

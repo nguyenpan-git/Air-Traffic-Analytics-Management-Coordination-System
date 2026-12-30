@@ -1,6 +1,6 @@
 # Hệ thống phân tích, quản lý và điều phối giao thông hàng không
 
-Bản thử nghiệm theo tab MAIN của Project Brief. Hệ thống giám sát máy bay quanh San Diego (KSAN), **mô phỏng** cảnh báo điều phối và phân tích lịch sử đúng giờ. Không dùng cho điều hành bay thật.
+Bản thử nghiệm theo tab MAIN của Project Brief. Hệ thống giám sát máy bay quanh San Diego (KSAN) và Los Angeles (KLAX), **mô phỏng** cảnh báo điều phối và phân tích lịch sử đúng giờ. Không dùng cho điều hành bay thật.
 
 ![Radar](docs/radar.png)
 
@@ -23,14 +23,14 @@ flowchart LR
 
 | Nguồn | Dữ liệu | Thật hay giả lập |
 |---|---|---|
-| ADS-B | OpenSky, gọi ẩn danh, lưu lại rồi phát lại với giờ hiện tại | Thật. Riêng `source=synthetic` là máy bay thử `TEST001` và bản ghi lỗi |
+| ADS-B | OpenSky, gọi trực tiếp (`MODE=live`) hoặc phát lại bản đã lưu với giờ hiện tại (`MODE=replay`) | Thật. Riêng `source=synthetic` là máy bay thử `TEST001` và bản ghi lỗi |
 | Lịch sử | BTS On-Time Performance 07–09/2026 | Thật |
 | Danh mục | OurAirports, OpenFlights | Thật |
 | Vận hành mặt đất | 4 bảng PostgreSQL | Giả lập, trên đường băng và callsign thật |
 
 ## Chạy lần đầu
 
-Chạy tất cả cùng lúc cần Docker Desktop với khoảng 11 GB RAM. Máy ít RAM hơn thì xem mục Demo để chạy từng phần (khoảng 5 GB mỗi phần). Chạy trong PowerShell tại thư mục này.
+Chạy tất cả cùng lúc cần Docker Desktop với khoảng 11 GB RAM. Máy ít RAM hơn thì xem mục Demo để chạy từng phần (khoảng 5–6 GB mỗi phần). Chạy trong PowerShell tại thư mục này.
 
 ```powershell
 # 1. Cấu hình: đổi mọi mật khẩu change-me trong .env
@@ -94,6 +94,7 @@ Chạy `seed` khi radar đã có máy bay. Slot bắt đầu sau 5 phút, nên c
 docker compose run --rm sim seed
 docker compose run --rm sim close KSAN_27    # đóng đường băng: các chuyến có slot bị cảnh báo
 docker compose run --rm sim delay KSAN_27    # dồn hai slot còn 60 giây
+docker compose run --rm sim close KLAX_24R   # đóng một đường băng của Los Angeles
 docker compose run --rm sim open KSAN_27     # mở lại: cảnh báo tự đóng
 docker compose run --rm sim delete            # xóa chuyến: kiểm tra DELETE và tombstone
 docker compose run --rm sim run 5             # biến động ngẫu nhiên trong 5 phút
@@ -133,8 +134,14 @@ docker compose run --rm spark /app/lakehouse/tuning.py              # ghi docs/t
   Slot bị giới hạn 2 GB, vượt quá thì PostgreSQL hủy slot và phải snapshot lại.
 - **Tạo lại container Kafka:** sau đó chạy `docker compose restart connect spark-stream`. Broker có thể đổi IP, và Debezium vẫn báo RUNNING dù không gửi được sự kiện.
 - **`SQLITE_BUSY` hoặc "500: Unknown failure" khi ghi bảng:** catalog Iceberg dùng SQLite nên phải giữ `CATALOG_CLIENTS: "1"`. Với 2 kết nối, một kết nối đọc bị treo sẽ chặn mọi lệnh ghi.
+- **Tắt máy:** dùng `demo.ps1 stop`. Lệnh này dừng producer, chờ Spark đọc hết Kafka rồi mới tắt phần còn lại.
+- **`spark-stream` khởi động lại liên tục, log có "Some data may have been lost":** Kafka chỉ giữ ADS-B 2 ngày. Nếu hệ thống tắt khi còn bản ghi chưa đọc, chúng sẽ hết hạn và Spark dừng để báo mất dữ liệu. Để chấp nhận đoạn đã mất và chạy tiếp:
+  1. `docker compose --profile "*" stop spark-stream`
+  2. `docker compose run --rm -e FAIL_ON_DATA_LOSS=false spark-stream`, chờ vài dòng `ops batch` và khoảng 1 phút, rồi nhấn Ctrl+C.
+  3. `docker compose --profile streaming up -d spark-stream`
+  4. Chạy `verify.py bronze`, chép các dòng `GAP` vào `data/known_gaps.txt` theo dạng `adsb-events 0 527 531` (topic, partition, offset đầu, offset cuối). Đoạn thiếu khác vẫn bị báo lỗi.
 - **Đổi sân bay:** sửa `ARRIVAL_RUNWAYS` trong `.env`, chạy lại `batch.py reference`, rồi `docker compose --profile streaming --profile auxiliary up -d producer spark-stream dashboard`.
-- **Dùng OpenSky trực tiếp:** đặt `MODE=live` trong `.env`. Với 1 sân bay ở nhịp 10 giây, hạn mức ẩn danh đủ khoảng 1 giờ mỗi ngày, tài khoản miễn phí khoảng 11 giờ. Có tài khoản thì điền `OPENSKY_CLIENT_ID` và `OPENSKY_CLIENT_SECRET`.
+- **Dùng OpenSky trực tiếp:** đặt `MODE=live` trong `.env`. Với 2 sân bay ở nhịp 10 giây, hạn mức ẩn danh đủ khoảng 30 phút mỗi ngày, tài khoản miễn phí khoảng 5,5 giờ. Có tài khoản thì điền `OPENSKY_CLIENT_ID` và `OPENSKY_CLIENT_SECRET`.
 - **Báo lỗi qua Discord:** điền `DISCORD_WEBHOOK_URL` trong `.env` rồi tạo lại container Airflow (`docker compose --profile auxiliary up -d airflow`). Để trống thì lỗi chỉ ghi vào log.
 - **Tắt:** `docker compose --profile "*" down`. Thêm `-v` sẽ **xóa toàn bộ dữ liệu** trong lakehouse và PostgreSQL.
 
