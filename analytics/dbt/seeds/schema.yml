@@ -1,0 +1,5 @@
+version: 2
+seeds:
+  - name: airline_corrections
+    description: Sửa mã ICAO và tên của các hãng Mỹ đã đổi chủ hoặc đổi tên. OpenFlights không còn cập nhật nên phải sửa tay ở đây.
+    columns: [{name: iata, data_tests: [unique, not_null]}]

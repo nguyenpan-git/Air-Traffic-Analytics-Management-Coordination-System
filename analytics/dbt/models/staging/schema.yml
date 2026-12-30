@@ -1,0 +1,6 @@
+version: 2
+models:
+  - name: stg_flights
+    description: Chuyến bay BTS đã đổi tên cột, tính giờ khởi hành địa phương và đổi dặm sang km. Phút trễ để trống được tính là 0.
+  - name: stg_airlines
+    description: Mỗi mã IATA giữ một hãng, ưu tiên hãng đang hoạt động và của Mỹ, rồi áp dụng airline_corrections.

@@ -3,7 +3,10 @@ version: "1.0"
 profile: atc
 model-paths: [models]
 macro-paths: [macros]
+seed-paths: [seeds]
 test-paths: [tests]
+seeds:
+  atc: {+schema: staging}
 models:
   atc:
     staging: {+materialized: view, +schema: staging}

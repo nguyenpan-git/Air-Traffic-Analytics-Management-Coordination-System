@@ -39,14 +39,23 @@ with app.app_context():
         db.session.flush()
         return t
 
-    flights = dataset("flights", """SELECT f.flight_date, f.scheduled_departure_hour, f.on_time, f.cancelled, f.propagated_delay_min,
+    flights = dataset("flights", """SELECT f.flight_date, f.scheduled_departure_hour, f.on_time, f.on_time_departure, f.cancelled, f.propagated_delay_min,
         a.airline_name, f.origin_iata, f.origin_iata || '-' || f.dest_iata AS route
         FROM lake.gold.fact_historical_flights f JOIN lake.gold.dim_airlines a USING (airline_key)""",
-        {"otp": "100 * avg(CAST(on_time AS integer) * 1e0)", "flights": "count(*)", "propagated": "avg(propagated_delay_min) FILTER (WHERE NOT cancelled)"})
+        {"Hạ cánh đúng giờ": "100 * avg(CAST(on_time AS integer) * 1e0)", "Cất cánh đúng giờ": "100 * avg(CAST(on_time_departure AS integer) * 1e0)",
+          "Số chuyến": "count(*)", "Phút trễ từ chặng trước": "avg(propagated_delay_min) FILTER (WHERE NOT cancelled)"})
     causes = dataset("delay_causes", """SELECT flight_date, cause, minutes FROM lake.gold.fact_historical_flights CROSS JOIN UNNEST(
         ARRAY['Hãng bay', 'Thời tiết', 'Không lưu (NAS)', 'An ninh', 'Máy bay đến trễ'],
         ARRAY[carrier_delay_min, weather_delay_min, nas_delay_min, security_delay_min, late_aircraft_delay_min]) AS t(cause, minutes)
-        WHERE minutes > 0""", {"hours": "sum(minutes) / 60"})
+        WHERE minutes > 0""", {"Giờ trễ": "sum(minutes) / 60"})
+
+    airspace = dataset("airspace", """SELECT airport, date_trunc('minute', event_ts) AS minute_utc, date_format(date_trunc('minute', event_ts), '%Hh') AS hour_utc,
+        count(DISTINCT icao24) FILTER (WHERE distance_km <= 50) AS aircraft_50km
+        FROM lake.silver.adsb_states WHERE source <> 'synthetic' AND NOT on_ground AND airport IN (SELECT icao FROM lake.silver.airports WHERE monitored) GROUP BY 1, 2, 3""",
+        {"Máy bay trong 50 km": "avg(aircraft_50km)"})
+    alerts = dataset("alerts", """SELECT airport_key AS airport, first_seen, CASE alert_type WHEN 'RUNWAY_UNAVAILABLE' THEN 'Đường băng đóng'
+        WHEN 'SLOT_CONFLICT' THEN 'Trùng slot' WHEN 'ETA_CONFLICT' THEN 'Xung đột ETA' WHEN 'CONGESTION' THEN 'Ùn tắc' ELSE 'Bay vòng chờ' END AS kind
+        FROM lake.gold.fact_coordination_events WHERE airport_key IN (SELECT icao FROM lake.silver.airports WHERE monitored)""", {"Số cảnh báo": "count(*)"})
 
     def chart(name, viz, table, **params):
         s = get(Slice, slice_name=name)
@@ -58,13 +67,20 @@ with app.app_context():
 
     bar = dict(orientation="horizontal", x_axis_sort_asc=True)
     charts = [
-        chart("OTP theo ngày (%)", "echarts_timeseries_line", flights, x_axis="flight_date", time_grain_sqla="P1D", metrics=["otp"], groupby=[]),
-        chart("OTP theo hãng (%)", "echarts_timeseries_bar", flights, x_axis="airline_name", metrics=["otp"], groupby=[], **bar),
-        chart("Nguyên nhân trễ (giờ)", "echarts_timeseries_bar", causes, x_axis="cause", metrics=["hours"], groupby=[], **bar),
+        chart("OTP theo ngày (%)", "echarts_timeseries_line", flights, x_axis="flight_date", time_grain_sqla="P1D", metrics=["Hạ cánh đúng giờ"], groupby=[]),
+        chart("OTP theo hãng (%)", "echarts_timeseries_bar", flights, x_axis="airline_name", metrics=["Hạ cánh đúng giờ"], groupby=[], **bar),
+        chart("Nguyên nhân trễ (giờ)", "echarts_timeseries_bar", causes, x_axis="cause", metrics=["Giờ trễ"], groupby=[], **bar),
         chart("Trễ dây chuyền theo giờ (phút/chuyến)", "echarts_timeseries_line", flights, x_axis="scheduled_departure_hour",
-              metrics=["propagated"], groupby=[]),
-        chart("20 chặng đông nhất", "table", flights, query_mode="aggregate", groupby=["route"], metrics=["flights", "otp"],
-              row_limit=20, order_desc=True, timeseries_limit_metric="flights"),
+              metrics=["Phút trễ từ chặng trước"], groupby=[]),
+        chart("Đúng giờ khi cất cánh và hạ cánh, theo giờ (%)", "echarts_timeseries_line", flights, x_axis="scheduled_departure_hour",
+              metrics=["Cất cánh đúng giờ", "Hạ cánh đúng giờ"], groupby=[],  # hours with a handful of flights say nothing
+              adhoc_filters=[{"clause": "HAVING", "expressionType": "SQL", "sqlExpression": "count(*) >= 100"}]),
+        chart("Vùng trời: số máy bay trung bình trong 50 km, theo giờ UTC trong ngày", "echarts_timeseries_bar", airspace, x_axis="hour_utc", x_axis_sort_asc=True,
+              metrics=["Máy bay trong 50 km"], groupby=["airport"]),
+        chart("Vùng trời: số cảnh báo mô phỏng theo loại", "echarts_timeseries_bar", alerts, x_axis="kind", metrics=["Số cảnh báo"], groupby=["airport"],
+              stack="Stack", **bar),
+        chart("20 chặng đông nhất", "table", flights, query_mode="aggregate", groupby=["route"], metrics=["Số chuyến", "Hạ cánh đúng giờ"],
+              row_limit=20, order_desc=True, timeseries_limit_metric="Số chuyến"),
     ]
     db.session.flush()
     dash = get(Dashboard, dashboard_title="Hiệu suất khai thác (BTS)")

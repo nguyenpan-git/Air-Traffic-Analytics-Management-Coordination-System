@@ -35,6 +35,18 @@ def test_geo(spark):
     assert abs(d.km - 3974) < 10 and abs(d.b - 90) < .01 and abs(d["diff"] - 20) < .01, d
 
 
+def test_inbound(spark):
+    airports = spark.createDataFrame([("KSAN", 32.7336, -117.1897)], "icao string, latitude double, longitude double")
+    # name, km east of the airport, altitude, track, climb rate
+    cases = [("glide", 40, 2000.0, 270.0, -4.0), ("final", 8, 300.0, 270.0, -4.0), ("low_far", 40, 600.0, 270.0, -4.0),
+             ("away", 40, 2000.0, 90.0, -4.0), ("climbing", 40, 2000.0, 270.0, 5.0)]
+    states = spark.createDataFrame([(n, "KSAN", 32.7336, -117.1897 + km / 93.6, alt, 100.0, track, vr, False, NOW) for n, km, alt, track, vr in cases],
+                                   "callsign string, airport string, latitude double, longitude double, altitude_m double, velocity_ms double, "
+                                   "true_track double, vertical_rate double, on_ground boolean, event_ts timestamp")
+    got = {r.callsign for r in rules.enrich(states, airports).where("inbound").collect()}
+    assert got == {"glide", "final"}, got
+
+
 def alerts(spark, runway="OPEN", second_slot=300, etas=(300, 900), status="EN_ROUTE", extra=0, extra_source="t", text=False, gone=False):
     pos = [("AAA1", "KJFK", 40.0, True, at(seconds=etas[0]), "t"), ("BBB2", "KJFK", 60.0, True, at(seconds=etas[1]), "t")]
     pos += [(f"X{i}", "KJFK", 50.0, True, at(minutes=5), extra_source) for i in range(extra)]
@@ -81,5 +93,5 @@ def test_parse(spark):
 
 if __name__ == "__main__":
     spark = SparkSession.builder.master("local[2]").config("spark.sql.shuffle.partitions", "2").getOrCreate()
-    test_holding(); test_geo(spark); test_alerts(spark); test_parse(spark)
+    test_holding(); test_geo(spark); test_inbound(spark); test_alerts(spark); test_parse(spark)
     print("ALL RULE TESTS PASSED")

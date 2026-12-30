@@ -14,6 +14,7 @@ SELECT
     f.dep_delay_min, f.arr_delay_min, f.cancelled, f.diverted, f.cancellation_code, f.distance_km,
     -- US DOT definition: on time = arrived less than 15 minutes late; cancelled and diverted flights have no value here
     CASE WHEN f.cancelled OR f.diverted THEN NULL ELSE f.arr_delay_min < 15 END AS on_time,
+    CASE WHEN f.cancelled THEN NULL ELSE f.dep_delay_min < 15 END AS on_time_departure,
     f.carrier_delay_min, f.weather_delay_min, f.nas_delay_min, f.security_delay_min, f.late_aircraft_delay_min,
     coalesce(r.propagated_delay_min, 0) AS propagated_delay_min
 FROM {{ ref('stg_flights') }} f

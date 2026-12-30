@@ -64,6 +64,11 @@ def build_gold():
         return SPARK + " events"
 
     @task.bash(retries=0)
+    def source_freshness():
+        # Warns when ADS-B is older than 1 h, never blocks: the history half runs without live data
+        return f"{DBT.replace('dbt-ol', 'dbt')} source freshness"
+
+    @task.bash(retries=0)
     def silver_gate():
         return f"{TOOLS}/python /app/analytics/quality/gate.py silver"
 
@@ -79,7 +84,7 @@ def build_gold():
     def publish():
         return f"{DBT.replace('dbt-ol', 'dbt')} run-operation publish_gold"
 
-    sync_events() >> silver_gate() >> dbt_build() >> gold_gate() >> publish()
+    sync_events() >> source_freshness() >> silver_gate() >> dbt_build() >> gold_gate() >> publish()
 
 
 @dag(schedule="0 */6 * * *", start_date=datetime(2026, 1, 1), catchup=False, max_active_runs=1, default_args=ARGS, tags=["ops"])

@@ -1,0 +1,4 @@
+version: 2
+models:
+  - name: int_flight_rotation
+    description: Trễ dây chuyền. Xếp các chặng trong ngày của cùng một tàu bay và tính phần trễ mang từ chặng trước sang.

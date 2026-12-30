@@ -1,0 +1,13 @@
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "dark"
+primaryColor = "#3987e5"
+backgroundColor = "#0b1017"
+secondaryBackgroundColor = "#151d27"
+textColor = "#e8edf2"
+borderColor = "#263241"
+showWidgetBorder = true
+headingFontSizes = ["1.7rem", "1.35rem", "1.1rem"]
+chartCategoricalColors = ["#3987e5", "#d95926"]

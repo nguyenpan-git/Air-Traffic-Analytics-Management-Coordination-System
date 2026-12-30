@@ -227,9 +227,10 @@ services:
   dashboard:
     image: atc/tools
     profiles: [auxiliary]
+    working_dir: /app/dashboard  # Streamlit reads .streamlit/config.toml from here
     command: streamlit run /app/dashboard/app.py --server.port 8501 --server.headless true --browser.gatherUsageStats false
     environment: *app
-    volumes: ["./analytics/dashboard:/app/dashboard:ro", "./data/reference:/app/reference:ro"]
+    volumes: ["./analytics/dashboard:/app/dashboard:ro", "./data/reference:/app/reference:ro", "./analytics/dbt/seeds:/app/seeds:ro"]
     ports: ["127.0.0.1:8501:8501"]
     restart: unless-stopped
     mem_limit: 512m

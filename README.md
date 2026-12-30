@@ -4,6 +4,10 @@ Bản thử nghiệm theo tab MAIN của Project Brief. Hệ thống giám sát 
 
 ![Radar](docs/radar.png)
 
+Khi đường băng đóng, hộp thoại cảnh báo tự bật lên và gộp mọi chuyến bị ảnh hưởng thành một sự cố:
+
+![Hộp thoại cảnh báo](docs/alert.png)
+
 ## Kiến trúc
 
 ```mermaid
@@ -70,6 +74,8 @@ OpenSky không cần tài khoản cho khoảng 30 phút dữ liệu trực tiế
 | Kafka UI (`--profile ui`) | http://localhost:8090 |
 | Marquez (`--profile lineage`) | http://localhost:3001 |
 
+![Dashboard Superset](docs/superset.png)
+
 Các cổng chỉ mở cho máy này. Airflow và Trino không có đăng nhập, đừng mở ra mạng ngoài.
 
 ## Demo
@@ -104,6 +110,8 @@ docker compose run --rm sim run 5             # biến động ngẫu nhiên tro
 | `CONGESTION` | Số máy bay đến trong 15 phút vượt năng lực (8 chuyến cho mỗi đường băng đang mở) |
 | `HOLDING_PATTERN` | Quay ít nhất một vòng cùng chiều, giữ độ cao, trong vùng nhỏ, cửa sổ 10 phút |
 
+Máy bay được coi là "đang tiếp cận" khi ở trong 100 km, bay về phía sân bay, không lấy độ cao, và không quá thấp so với quãng đường còn lại. Điều kiện cuối dựa trên dốc hạ cánh chuẩn 3° (khoảng 52 m độ cao cho mỗi km): máy bay thấp hơn nhiều so với dốc này thường đáp ở một sân bay gần hơn. Dấu hiệu này vẫn có thể nhầm, vì OpenSky không cho biết điểm đến.
+
 ETA tính theo đường thẳng với tốc độ hiện tại, nên chỉ mang tính minh họa. Ngưỡng năng lực là giá trị demo.
 
 ## Kiểm thử và bằng chứng
@@ -114,10 +122,28 @@ docker compose kill spark-stream; docker compose --profile streaming up -d spark
 docker compose run --rm spark /app/lakehouse/verify.py bronze       # không mất, không trùng offset
 docker compose run --rm spark /app/lakehouse/verify.py silver       # khớp với PostgreSQL, kể cả DELETE
 docker compose run --rm spark /app/lakehouse/verify.py timetravel
+docker compose run --rm spark /app/lakehouse/verify.py schema       # thêm, đổi tên, đổi kiểu cột mà không ghi lại file dữ liệu
+docker compose run --rm spark /app/lakehouse/jdbc_benchmark.py      # đọc PostgreSQL song song, ghi docs/jdbc_results.md
 docker compose run --rm spark /app/lakehouse/tuning.py              # ghi docs/tuning_results.md
 ```
 
-`tuning.py` nên chạy khi đã dừng `spark-stream` và `producer` để số đo ổn định. Kết quả: [docs/tuning_results.md](docs/tuning_results.md).
+`tuning.py` nên chạy khi đã dừng `spark-stream` và `producer` để số đo ổn định. Kết quả: [docs/tuning_results.md](docs/tuning_results.md), [docs/jdbc_results.md](docs/jdbc_results.md).
+
+**Tài liệu bảng dữ liệu (dbt docs):** tải [docs/dbt_docs.html](docs/dbt_docs.html) về rồi mở bằng trình duyệt, vì GitHub không hiển thị file HTML. Tạo lại sau khi sửa model:
+
+```powershell
+docker compose exec airflow bash -c "cd /app/analytics/dbt && DBT_TARGET_PATH=/tmp/dbt-target DBT_PROFILES_DIR=. /opt/tools/venv/bin/dbt docs generate --static"
+docker compose cp airflow:/tmp/dbt-target/static_index.html docs/dbt_docs.html
+```
+
+**Nguồn gốc dữ liệu (lineage):** Marquez vẽ đường đi từ bảng silver đến bảng gold, thu tự động khi Airflow chạy.
+
+![Lineage của fact_historical_flights](docs/lineage.png)
+
+```powershell
+$env:OPENLINEAGE_URL = "http://marquez:5000"
+docker compose --profile lineage --profile auxiliary up -d marquez marquez-web airflow   # rồi chạy DAG build_gold
+```
 
 ## Vận hành
 
@@ -126,6 +152,7 @@ docker compose run --rm spark /app/lakehouse/tuning.py              # ghi docs/t
 - **Replication slot phình to:** thường do Debezium dừng. Kiểm tra bằng
   `SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) FROM pg_replication_slots;`
   Slot bị giới hạn 2 GB, vượt quá thì PostgreSQL hủy slot và phải snapshot lại.
+- **`lake_maintenance` báo lỗi một bảng:** các bảng còn lại vẫn được dọn, log ghi tên bảng hỏng. Đừng đổi tên một bảng Iceberg rồi tạo bảng mới trùng tên cũ: hai bảng dùng chung thư mục, và bước dọn file của bảng này sẽ xóa file của bảng kia.
 - **Tạo lại container Kafka:** sau đó chạy `docker compose restart connect spark-stream`. Broker có thể đổi IP, và Debezium vẫn báo RUNNING dù không gửi được sự kiện.
 - **`SQLITE_BUSY` hoặc "500: Unknown failure" khi ghi bảng:** catalog Iceberg dùng SQLite nên phải giữ `CATALOG_CLIENTS: "1"`. Với 2 kết nối, một kết nối đọc bị treo sẽ chặn mọi lệnh ghi.
 - **Tắt máy:** dùng `demo.ps1 stop`. Lệnh này dừng producer, chờ Spark đọc hết Kafka rồi mới tắt phần còn lại.

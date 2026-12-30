@@ -107,7 +107,7 @@ def events(spark):
 
 
 def maintenance(spark):
-    """Compact the append-only streaming tables, then expire snapshots everywhere.
+    """Compact the append-only streaming tables, then expire snapshots on every bronze and silver table.
 
     The CDC tables are not compacted: their MERGE rewrites files and would conflict with a running compaction.
     """
@@ -119,11 +119,19 @@ def maintenance(spark):
             before = files(t)
             spark.sql(f"CALL lake.system.rewrite_data_files(table => 'lake.{t}', options => map('min-input-files', '5'))")
             print(f"{t}: {before} -> {files(t)} data files")
+    failed = []
     for t in tables:
-        spark.sql(f"CALL lake.system.expire_snapshots(table => 'lake.{t}', older_than => TIMESTAMP '{keep}', retain_last => 10)")
-        # 3 days is the procedure's default age: files of a running write are never touched
-        spark.sql(f"CALL lake.system.remove_orphan_files(table => 'lake.{t}', older_than => TIMESTAMP '{keep}', prefix_listing => true)")
-    print(f"expired snapshots older than {keep} on {len(tables)} tables")
+        try:
+            spark.sql(f"CALL lake.system.expire_snapshots(table => 'lake.{t}', older_than => TIMESTAMP '{keep}', retain_last => 10)")
+            # 3 days is the procedure's default age: files of a running write are never touched.
+            # Never rename a table and re-create the old name: both share one folder, and this call deletes the other's files.
+            spark.sql(f"CALL lake.system.remove_orphan_files(table => 'lake.{t}', older_than => TIMESTAMP '{keep}', prefix_listing => true)")
+        except Exception as e:  # one broken table must not stop the others; the job still ends as failed
+            failed.append(t)
+            print(f"FAILED {t}: {' '.join(str(e).split())[:300]}")
+    print(f"expired snapshots older than {keep} on {len(tables) - len(failed)} of {len(tables)} tables")
+    if failed:
+        sys.exit(f"maintenance failed on: {', '.join(failed)}")
 
 
 if __name__ == "__main__":

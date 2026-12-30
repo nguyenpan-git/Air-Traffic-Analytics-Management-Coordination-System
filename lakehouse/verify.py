@@ -1,9 +1,10 @@
-"""Evidence checks. Usage: verify.py bronze | silver | timetravel
+"""Evidence checks. Usage: verify.py bronze | silver | timetravel | schema
 
 bronze      every offset up to the newest one in bronze is there exactly once (run it after killing spark-stream).
             Gaps listed in data/known_gaps.txt ("topic partition first last" per line) are shown but accepted
 silver      CDC silver tables equal the PostgreSQL source tables, including deletes
 timetravel  position count now and in an older snapshot
+schema      add, rename and widen columns of a small copy of adsb_states without rewriting its data files
 """
 import os
 import sys
@@ -50,5 +51,24 @@ elif sys.argv[1] == "timetravel":
     then, now = count(f"VERSION AS OF {old.snapshot_id}"), count()
     ok = then < now
     print(f"{len(snaps)} snapshots; at {old.committed_at} UTC: {then} rows; now: {now} rows")
+elif sys.argv[1] == "schema":
+    t = "lake.demo.schema_evolution"
+    spark.sql("CREATE NAMESPACE IF NOT EXISTS lake.demo")
+    # A copy: the streaming job keeps writing to the real table
+    spark.sql(f"""CREATE OR REPLACE TABLE {t} USING iceberg AS SELECT callsign, distance_km, CAST(altitude_m AS int) AS altitude
+        FROM lake.silver.adsb_states LIMIT 1000""")
+    files = lambda: {r.file_path for r in spark.sql(f"SELECT file_path FROM {t}.files").collect()}
+    total = lambda c: spark.sql(f"SELECT count(*), sum({c}) FROM {t}").first()
+    old_files, old_total = files(), total("altitude")
+    for change in ("ADD COLUMN squawk string", "RENAME COLUMN altitude TO altitude_m", "ALTER COLUMN altitude_m TYPE bigint"):
+        spark.sql(f"ALTER TABLE {t} {change}")
+        print("ALTER TABLE", change)
+    untouched, same_values = files() == old_files, total("altitude_m") == old_total
+    spark.sql(f"INSERT INTO {t} (callsign, distance_km, altitude_m, squawk) VALUES ('TEST002', 10.0, 3000000000, '7700')")
+    old_rows, new_rows = (spark.sql(f"SELECT count(*) FROM {t} WHERE squawk IS {w} NULL").first()[0] for w in ("", "NOT"))
+    ok = untouched and same_values and (old_rows, new_rows) == (old_total[0], 1) and old_files < files()
+    print(f"data files untouched: {untouched}; old values unchanged: {same_values}; old rows with squawk = NULL: {old_rows}; new rows: {new_rows}")
+    spark.sql(f"SELECT * FROM {t} ORDER BY squawk DESC NULLS LAST LIMIT 3").show()
+    spark.sql(f"DROP TABLE {t} PURGE")
 print("VERIFIED" if ok else "MISMATCH")
 sys.exit(not ok)

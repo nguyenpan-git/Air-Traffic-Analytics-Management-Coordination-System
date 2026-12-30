@@ -45,7 +45,12 @@ VOLUME = {  # series to watch: newest points are compared with the ones before
     "silver": {"BTS flights per day": "SELECT CAST(flight_date AS varchar), count(*) FROM silver.flights GROUP BY 1 ORDER BY 1",
                "ADS-B rows per minute": """SELECT CAST(date_trunc('minute', event_ts) AS varchar), count(*) FROM silver.adsb_states
                    WHERE event_ts > current_timestamp - INTERVAL '3' HOUR AND event_ts < date_trunc('minute', current_timestamp)
-                   GROUP BY 1 ORDER BY 1"""},
+                   GROUP BY 1 ORDER BY 1""",
+               # Freshness: seconds between the aircraft's report and its arrival in Kafka
+               "ADS-B delay per minute": """SELECT CAST(date_trunc('minute', kafka_ts) AS varchar),
+                   avg(to_unixtime(kafka_ts) - CAST(json_extract_scalar(value, '$.last_contact') AS double)) FROM bronze.kafka_events
+                   WHERE topic = 'adsb-events' AND json_extract_scalar(value, '$.source') <> 'synthetic'
+                     AND kafka_ts > current_timestamp - INTERVAL '3' HOUR GROUP BY 1 ORDER BY 1"""},
     "gold_audit": {},
 }
 

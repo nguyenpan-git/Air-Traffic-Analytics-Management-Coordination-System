@@ -1,16 +1,26 @@
 version: 2
 models:
   - name: dim_date
+    description: Lịch từ 2024 đến 2028, mỗi dòng một ngày.
     columns: [{name: date_key, data_tests: [unique, not_null]}]
   - name: dim_airports
+    description: Sân bay từ OurAirports có mã IATA hoặc đang được theo dõi.
     columns: [{name: airport_key, data_tests: [unique, not_null]}]
   - name: dim_airlines
+    description: Hãng bay từ OpenFlights, đã sửa các tên lỗi thời.
     columns: [{name: airline_key, data_tests: [unique, not_null]}]
   - name: dim_runways
+    description: Đường băng từ OurAirports, mỗi đầu đường băng một dòng.
     columns: [{name: runway_key, data_tests: [unique, not_null]}]
   - name: fact_historical_flights
-    description: One scheduled flight leg from BTS. Not joined to live ADS-B flights (other period).
+    description: Mỗi dòng là một chặng bay theo lịch của BTS. Không ghép với máy bay ADS-B trực tiếp vì khác thời gian.
     columns:
+      - name: on_time
+        description: Hạ cánh trễ dưới 15 phút. Để trống nếu chuyến bị hủy hoặc chuyển hướng.
+      - name: on_time_departure
+        description: Cất cánh trễ dưới 15 phút. Để trống nếu chuyến bị hủy.
+      - name: propagated_delay_min
+        description: Số phút trễ mang sang từ chặng trước của cùng tàu bay.
       - name: date_key
         data_tests: [not_null, {relationships: {arguments: {to: ref('dim_date'), field: date_key}}}]
       - name: airline_key
@@ -20,6 +30,7 @@ models:
       - name: dest_key
         data_tests: [not_null, {relationships: {arguments: {to: ref('dim_airports'), field: airport_key}}}]
   - name: fact_coordination_events
+    description: Mỗi dòng là một cảnh báo của hệ thống streaming, từ lúc phát hiện đến lúc kết thúc. Tình huống mặt đất là mô phỏng.
     columns:
       - name: alert_id
         data_tests: [unique, not_null]
