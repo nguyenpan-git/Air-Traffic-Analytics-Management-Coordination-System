@@ -15,7 +15,7 @@ MODE = os.environ.get("MODE", "replay")
 POLL = float(os.environ.get("POLL_SECONDS", "10"))
 TOPIC = "adsb-events"
 _token = {"value": None, "expires": 0.0}
-REFERENCE = os.path.join(DATA, "..", "reference", "airports.csv")
+REFERENCE = os.path.normpath(os.path.join(DATA, "..", "reference", "airports.csv"))  # data/adsb may not exist yet
 
 
 def load_airports():
@@ -57,6 +57,7 @@ def poll(airport):
 
 
 def polls_live():
+    os.makedirs(DATA, exist_ok=True)
     path = os.path.join(DATA, time.strftime("opensky_%Y%m%dT%H%M%SZ.jsonl", time.gmtime()))
     limit = int(os.environ.get("MAX_ROUNDS", "0"))
     rounds = 0

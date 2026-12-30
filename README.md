@@ -30,41 +30,35 @@ flowchart LR
 
 ## Chạy lần đầu
 
-Chạy tất cả cùng lúc cần Docker Desktop với khoảng 11 GB RAM. Máy ít RAM hơn thì xem mục Demo để chạy từng phần (khoảng 5–6 GB mỗi phần). Chạy trong PowerShell tại thư mục này.
+Cần Windows và [Docker Desktop](https://www.docker.com/products/docker-desktop/) đang mở, với ít nhất 8 GB RAM cho Docker. Không cần tài khoản nào. Mở PowerShell:
 
 ```powershell
-# 1. Cấu hình: đổi mọi mật khẩu change-me trong .env
-copy .env.example .env
+git clone https://github.com/nguyenpan-git/Air-Traffic-Analytics-Management-Coordination-System.git
+cd Air-Traffic-Analytics-Management-Coordination-System
 
-# 2. Dữ liệu (thư mục data/ không nằm trong git)
-mkdir data\adsb, data\bts, data\reference
-curl.exe -L -o data/reference/airports.csv https://davidmegginson.github.io/ourairports-data/airports.csv
-curl.exe -L -o data/reference/runways.csv https://davidmegginson.github.io/ourairports-data/runways.csv
-curl.exe -L -o data/reference/airlines.dat https://raw.githubusercontent.com/jpatokal/openflights/master/data/airlines.dat
+# Phần 1: radar trực tiếp, mở http://localhost:8501
+powershell -ExecutionPolicy Bypass -File setup.ps1 live
 
-# 3. Build image và chạy phần lõi
-docker compose --profile streaming --profile auxiliary build
-docker compose --profile core up -d
-
-# 4. Thu ADS-B thật, khoảng 25 phút (300 trong 400 lượt gọi ẩn danh mỗi ngày)
-docker compose run --rm --no-deps -e MODE=capture -e MAX_ROUNDS=150 producer
-
-# 5. Danh mục phải có trước khi bật streaming
-docker compose run --rm spark /app/lakehouse/batch.py reference
-docker compose --profile streaming up -d
-docker compose --profile lakehouse --profile auxiliary up -d
-
-# 6. Lịch sử: nạp 3 tháng BTS, DAG build_gold tự chạy theo sau
-docker compose exec airflow airflow dags unpause ingest_bts
-docker compose exec airflow airflow dags unpause build_gold
-docker compose exec airflow airflow dags unpause lake_maintenance
-docker compose exec airflow airflow backfill create --dag-id ingest_bts --from-date 2026-07-01 --to-date 2026-09-01
-
-# 7. Dashboard Superset (sau khi build_gold chạy xong)
-docker compose exec superset /app/.venv/bin/python /app/bootstrap.py
+# Phần 2: dữ liệu lịch sử, Airflow, Superset (tự tắt phần 1 để đủ RAM)
+powershell -ExecutionPolicy Bypass -File setup.ps1 history
 ```
 
-Những lần sau chỉ cần `docker compose --profile core --profile streaming --profile lakehouse --profile auxiliary up -d`.
+`setup.ps1` tự tạo `.env` với mật khẩu ngẫu nhiên, build image, nạp dữ liệu và bật dịch vụ. Lần đầu phải tải nhiều GB image. Nếu dừng giữa chừng thì chạy lại lệnh đó. Những lần sau dùng `demo.ps1` ở mục Demo.
+
+Máy Mac/Linux chưa được thử.
+
+## Dữ liệu lấy từ đâu
+
+| Thư mục | Nội dung | Có trong repo? | Cách có dữ liệu |
+|---|---|---|---|
+| `data/reference/` | Sân bay, đường băng, hãng bay | Có | Có sẵn khi clone |
+| `data/adsb/` | Vị trí máy bay | Không | `MODE=live` gọi OpenSky và tự lưu bản sao vào đây |
+| `data/bts/` | Lịch sử chuyến bay, khoảng 93 MB | Không | Airflow tự tải từ trang BTS |
+| PostgreSQL | Lịch bay, slot, cửa, đường băng | Không | Sinh bằng lệnh `sim seed` ở mục Demo |
+
+OpenSky không cần tài khoản cho khoảng 30 phút dữ liệu trực tiếp mỗi ngày. Hết hạn mức thì đổi `MODE=replay` trong `.env` để phát lại phần đã lưu, rồi chạy `docker compose --profile streaming up -d producer`.
+
+## Các giao diện
 
 | Giao diện | Địa chỉ |
 |---|---|
@@ -144,6 +138,13 @@ docker compose run --rm spark /app/lakehouse/tuning.py              # ghi docs/t
 - **Dùng OpenSky trực tiếp:** đặt `MODE=live` trong `.env`. Với 2 sân bay ở nhịp 10 giây, hạn mức ẩn danh đủ khoảng 30 phút mỗi ngày, tài khoản miễn phí khoảng 5,5 giờ. Có tài khoản thì điền `OPENSKY_CLIENT_ID` và `OPENSKY_CLIENT_SECRET`.
 - **Báo lỗi qua Discord:** điền `DISCORD_WEBHOOK_URL` trong `.env` rồi tạo lại container Airflow (`docker compose --profile auxiliary up -d airflow`). Để trống thì lỗi chỉ ghi vào log.
 - **Tắt:** `docker compose --profile "*" down`. Thêm `-v` sẽ **xóa toàn bộ dữ liệu** trong lakehouse và PostgreSQL.
+
+## Nguồn dữ liệu và ghi công
+
+- Vị trí máy bay: [The OpenSky Network](https://opensky-network.org). Dữ liệu thu được không được đăng lại trong repo này.
+- Sân bay, đường băng: [OurAirports](https://ourairports.com/data/), thuộc phạm vi công cộng.
+- Hãng bay: [OpenFlights](https://openflights.org/data.html), giấy phép Open Database License (ODbL).
+- Lịch sử chuyến bay: [Bureau of Transportation Statistics](https://www.transtats.bts.gov), Bộ Giao thông Hoa Kỳ.
 
 ## Thư mục theo vai trò
 

@@ -62,6 +62,7 @@ def bts(spark, month):
     path = f"{DATA}/bts/{name}.zip"
     if not os.path.exists(path):
         print(f"downloading {name}")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         urllib.request.urlretrieve(BTS_URL.format(name), path + ".part")
         os.replace(path + ".part", path)
     with zipfile.ZipFile(path) as z:
