@@ -8,7 +8,8 @@ SEPARATION_S = 120            # minimum spacing on one runway
 CAPACITY_PER_RUNWAY = 8       # arrivals one open runway can take per CONGESTION_MIN minutes (demo value)
 CONGESTION_MIN = 15
 SLOT_HORIZON_MIN = 60         # a closed runway only matters for slots this close
-MIN_SLOPE_M_PER_KM = 30       # a 3 degree descent is 52 m per km; far below that the aircraft lands somewhere nearer
+MIN_SLOPE_M_PER_KM = 40       # a 3 degree descent is 52 m per km; far below that the aircraft lands somewhere nearer
+MIN_APPROACH_MS = 60          # airliners approach at 65 m/s or more; slower ones are small aircraft bound for local airfields
 ALERT_COLS = ["alert_key", "alert_type", "severity", "airport", "runway_id", "callsign", "source", "message"]
 
 
@@ -39,7 +40,7 @@ def enrich(states, airports):
     heading_off = angle_diff(F.col("true_track"), bearing(F.col("latitude"), F.col("longitude"),
                                                           F.col("a_lat"), F.col("a_lon")))
     inbound = (~F.col("on_ground") & (F.col("distance_km") <= 100) & (heading_off < 60)
-               & (F.col("vertical_rate") <= 0.5) & (F.col("altitude_m") < 6000) & (F.col("velocity_ms") > 30)
+               & (F.col("vertical_rate") <= 0.5) & (F.col("altitude_m") < 6000) & (F.col("velocity_ms") > MIN_APPROACH_MS)
                & (F.col("altitude_m") > MIN_SLOPE_M_PER_KM * (F.col("distance_km") - 10)))
     d = d.withColumn("inbound", F.coalesce(inbound, F.lit(False)))
     eta = F.timestamp_seconds(F.unix_timestamp("event_ts") + F.col("distance_km") * 1000 / F.col("velocity_ms"))

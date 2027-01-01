@@ -9,6 +9,8 @@ sources:
       - name: airports
       - name: airlines
       - name: runways
+      - name: aircraft
+        description: FAA registry, turbine aircraft only, without owner data
       - name: coordination_events
         description: Alerts raised by the streaming job
       - name: adsb_states

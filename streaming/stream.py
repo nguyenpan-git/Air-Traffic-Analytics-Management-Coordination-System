@@ -156,9 +156,13 @@ def write_states(spark, good):
 
 def write_alerts(spark):
     """Runs after ADS-B and after CDC batches, so a runway closure does not wait for the next position."""
-    newest = Window.partitionBy("icao24", "airport").orderBy(F.desc("event_ts"))
-    positions = (spark.table("lake.silver.adsb_states").where("event_ts > current_timestamp() - INTERVAL 2 MINUTES")
-                 .withColumn("rn", F.row_number().over(newest)).where("rn = 1"))
+    # From PostgreSQL, not Iceberg: silver.adsb_states gains a file per batch, so reading it here gets slower the longer the radar runs
+    with pg() as con, con.cursor() as cur:
+        cur.execute("""SELECT callsign, airport, distance_km, inbound, eta, source FROM serving.aircraft_latest
+            WHERE event_ts > now() - interval '2 minutes'""")
+        latest = cur.fetchall()
+    con.close()
+    positions = spark.createDataFrame(latest, "callsign string, airport string, distance_km double, inbound boolean, eta timestamp, source string")
     s = {t: spark.table(f"lake.silver.{t}") for t in CDC_TABLES}
     alerts = rules.operational_alerts(positions, s["runway_slots"], s["flight_schedules"], s["runway_status"],
                                       time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())).collect()

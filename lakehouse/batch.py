@@ -1,5 +1,6 @@
 """Batch jobs. Usage: batch.py reference | bts YYYY-MM | events | maintenance"""
 import glob
+import json
 import os
 import sys
 import urllib.request
@@ -27,7 +28,7 @@ BTS_COLS = {  # BTS name: (silver name, type)
 
 
 def reference(spark):
-    """OurAirports + OpenFlights -> silver.airports, silver.runways (one row per runway end), silver.airlines."""
+    """OurAirports, OpenFlights, FAA -> silver.airports, runways (one row per runway end), airlines, aircraft, airspaces."""
     spark.sql("CREATE NAMESPACE IF NOT EXISTS lake.silver")
     csv = lambda f: spark.read.csv(f"{DATA}/reference/{f}", header=True, escape='"', multiLine=True)
     num = lambda c, t="double": F.expr(f"try_cast({c} AS {t})")
@@ -50,7 +51,13 @@ def reference(spark):
         "id", "name", "alias", "iata", "icao", "callsign", "country", "active")
     (l.where("length(iata) = 2 OR length(icao) = 3").select("name", "iata", "icao", "country", (F.col("active") == "Y").alias("active"))
      .writeTo("lake.silver.airlines").using("iceberg").createOrReplace())
-    for t in ("airports", "runways", "airlines"):
+    (csv("aircraft.csv.gz").withColumn("year_built", num("year_built", "int")).withColumn("engines", num("engines", "int"))
+     .withColumn("seats", num("seats", "int")).writeTo("lake.silver.aircraft").using("iceberg").createOrReplace())
+    with open(f"{DATA}/reference/airspace.geojson", encoding="utf-8") as f:
+        areas = [{**a["properties"], "geometry": json.dumps(a["geometry"])} for a in json.load(f)["features"]]
+    (spark.createDataFrame(areas, "kind string, ident string, name string, sector string, lower_m int, upper_m int, geometry string")
+     .writeTo("lake.silver.airspaces").using("iceberg").createOrReplace())
+    for t in ("airports", "runways", "airlines", "aircraft", "airspaces"):
         print(f"silver.{t}: {spark.table(f'lake.silver.{t}').count()} rows")
 
 

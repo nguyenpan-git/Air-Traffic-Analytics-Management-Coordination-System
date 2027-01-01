@@ -37,10 +37,10 @@ def test_geo(spark):
 
 def test_inbound(spark):
     airports = spark.createDataFrame([("KSAN", 32.7336, -117.1897)], "icao string, latitude double, longitude double")
-    # name, km east of the airport, altitude, track, climb rate
-    cases = [("glide", 40, 2000.0, 270.0, -4.0), ("final", 8, 300.0, 270.0, -4.0), ("low_far", 40, 600.0, 270.0, -4.0),
-             ("away", 40, 2000.0, 90.0, -4.0), ("climbing", 40, 2000.0, 270.0, 5.0)]
-    states = spark.createDataFrame([(n, "KSAN", 32.7336, -117.1897 + km / 93.6, alt, 100.0, track, vr, False, NOW) for n, km, alt, track, vr in cases],
+    # name, km east of the airport, altitude, track, climb rate, speed
+    cases = [("glide", 40, 2000.0, 270.0, -4.0, 100.0), ("final", 8, 300.0, 270.0, -4.0, 70.0), ("low_far", 40, 1000.0, 270.0, -4.0, 100.0),
+             ("away", 40, 2000.0, 90.0, -4.0, 100.0), ("climbing", 40, 2000.0, 270.0, 5.0, 100.0), ("small", 8, 300.0, 270.0, -2.0, 45.0)]
+    states = spark.createDataFrame([(n, "KSAN", 32.7336, -117.1897 + km / 93.6, alt, speed, track, vr, False, NOW) for n, km, alt, track, vr, speed in cases],
                                    "callsign string, airport string, latitude double, longitude double, altitude_m double, velocity_ms double, "
                                    "true_track double, vertical_rate double, on_ground boolean, event_ts timestamp")
     got = {r.callsign for r in rules.enrich(states, airports).where("inbound").collect()}

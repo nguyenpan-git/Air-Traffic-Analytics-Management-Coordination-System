@@ -33,7 +33,7 @@ if ($Part -eq 'live') {
     docker compose --profile core up -d --wait iceberg-rest postgres kafka1 kafka2 kafka3
     Assert-Ok 'core services are not healthy'
     docker compose run --rm spark /app/lakehouse/batch.py reference
-    Assert-Ok 'loading airports, runways and airlines'
+    Assert-Ok 'loading the reference data'
     & "$PSScriptRoot/demo.ps1" live
     Assert-Ok 'streaming services'
     Wait-Until 'aircraft on the radar' 5 {

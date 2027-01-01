@@ -16,11 +16,15 @@ x-kafka: &kafka
   image: apache/kafka:4.3.1
   profiles: [core]
   mem_limit: 640m
+  cpus: 1
   healthcheck:
     test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 >/dev/null 2>&1"]
-    interval: 10s
-    timeout: 10s
-    retries: 20
+    # Every check starts a JVM: often while starting, rarely afterwards (every 10 s cost 2 CPU cores for 3 brokers)
+    start_period: 3m
+    start_interval: 5s
+    interval: 2m
+    timeout: 20s
+    retries: 3
 
 x-kafka-env: &kafka-env
   CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
@@ -83,6 +87,7 @@ services:
       interval: 5s
       retries: 30
     mem_limit: 512m
+    cpus: 2
 
   seaweedfs:
     image: chrislusf/seaweedfs:4.44
@@ -95,6 +100,7 @@ services:
       interval: 5s
       retries: 30
     mem_limit: 1g
+    cpus: 2
 
   bucket-init:
     image: chrislusf/seaweedfs:4.44
@@ -119,6 +125,7 @@ services:
     volumes: [catalog:/catalog]
     restart: unless-stopped
     mem_limit: 512m
+    cpus: 1
 
   # ------------------------------------------------------------ streaming
   connect:
@@ -141,6 +148,7 @@ services:
       retries: 30
     restart: unless-stopped
     mem_limit: 1g
+    cpus: 2
 
   connect-init:
     image: quay.io/debezium/connect:3.6.3.Final
@@ -174,6 +182,7 @@ services:
     volumes: ["./ingestion:/app/ingestion:ro", "./data:/app/data"]
     restart: unless-stopped
     mem_limit: 256m
+    cpus: 0.5
 
   spark-stream:
     build: ./lakehouse
@@ -181,11 +190,14 @@ services:
     profiles: [streaming]
     user: "0"
     command: /opt/spark/bin/spark-submit --master local[4] --driver-memory 1g --py-files /app/streaming/rules.py /app/streaming/stream.py
-    environment: {<<: [*app, *s3]}
+    environment:
+      <<: [*app, *s3]
+      MALLOC_ARENA_MAX: "2"  # about 600 threads: by default glibc keeps a separate pool for many of them and RAM creeps up
     ports: ["127.0.0.1:4040:4040"]
     volumes: ["./streaming:/app/streaming:ro", "checkpoints:/checkpoints"]
     restart: unless-stopped
     mem_limit: 3g
+    cpus: 4
 
   kafka-ui:
     image: kafbat/kafka-ui:v1.5.0
@@ -198,6 +210,7 @@ services:
       JAVA_OPTS: -Xmx256m
     ports: ["127.0.0.1:8090:8080"]
     mem_limit: 512m
+    cpus: 1
 
   # ------------------------------------------------------------ lakehouse
   trino:
@@ -212,6 +225,7 @@ services:
       - ./trino/jvm.config:/etc/trino/jvm.config:ro
       - ./trino/config.properties:/etc/trino/config.properties:ro
     mem_limit: 3g
+    cpus: 4
 
   # One-off batch jobs and tests: docker compose run --rm spark /app/lakehouse/batch.py ...
   spark:
@@ -222,6 +236,18 @@ services:
     environment: {<<: [*app, *s3]}
     volumes: ["./lakehouse:/app/lakehouse:ro", "./streaming:/app/streaming:ro", "./data:/app/data", "./docs:/app/docs"]
     mem_limit: 3500m
+    cpus: 4
+
+  # Sqoop and MapReduce comparison: docker compose --profile benchmark run --rm --build hadoop-benchmark
+  hadoop-benchmark:
+    build: {context: ./lakehouse/hadoop, additional_contexts: {spark: "service:spark-stream"}}
+    image: atc/hadoop-benchmark
+    profiles: [benchmark]
+    user: "0"
+    environment: {<<: *app, RUNS: "${RUNS:-3}", MONTHS: "${MONTHS:-99}", REPORT: "${REPORT:-/app/docs/hadoop_results.md}"}
+    volumes: ["./data:/app/data:ro", "./docs:/app/docs"]
+    mem_limit: 7g
+    cpus: 4
 
   # ------------------------------------------------------------ auxiliary
   dashboard:
@@ -234,6 +260,7 @@ services:
     ports: ["127.0.0.1:8501:8501"]
     restart: unless-stopped
     mem_limit: 512m
+    cpus: 1
 
   airflow:
     build: {context: ./analytics/airflow, additional_contexts: {spark: "service:spark-stream"}}
@@ -262,6 +289,7 @@ services:
       - ./data:/app/data
     restart: unless-stopped
     mem_limit: 4g
+    cpus: 4
 
   superset:
     build: ./analytics/superset
@@ -273,6 +301,7 @@ services:
       DB_URI: postgresql+psycopg2://atc:${POSTGRES_PASSWORD}@postgres/superset
     ports: ["127.0.0.1:8088:8088"]
     mem_limit: 1g
+    cpus: 2
 
   # ------------------------------------------------------------ lineage
   marquez:
@@ -285,6 +314,7 @@ services:
     volumes: ["./analytics/marquez.yml:/marquez.yml:ro"]
     ports: ["127.0.0.1:5000:5000"]
     mem_limit: 640m
+    cpus: 1
 
   marquez-web:
     image: marquezproject/marquez-web:0.50.0
@@ -292,6 +322,7 @@ services:
     environment: {MARQUEZ_HOST: marquez, MARQUEZ_PORT: 5000, WEB_PORT: 3000}
     ports: ["127.0.0.1:3001:3000"]
     mem_limit: 256m
+    cpus: 0.5
 
 volumes:
   kafka1:

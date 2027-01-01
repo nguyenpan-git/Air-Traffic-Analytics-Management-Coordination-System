@@ -40,6 +40,8 @@ def seed(cur):
                    if r["airport_ident"] in ARRIVALS and r["closed"] == "0" for e in ("le_ident", "he_ident")]
     for runway_id, airport in runways:
         cur.execute("INSERT INTO runway_status (runway_id, airport_icao, status) VALUES (%s, %s, 'OPEN')", (runway_id, airport))
+    with open(f"{DATA}/reference/airports.csv", encoding="utf-8") as f:
+        places = {r["ident"]: (float(r["latitude_deg"]), float(r["longitude_deg"])) for r in csv.DictReader(f) if r["ident"] in ARRIVALS}
     now = datetime.now(timezone.utc)
     for airport, used in ARRIVALS.items():
         # Slots start 5 minutes from now
@@ -47,9 +49,12 @@ def seed(cur):
         cur.execute("""SELECT callsign FROM serving.aircraft_latest a
             WHERE airport = %s AND NOT on_ground AND callsign ~ '^[A-Z]{3}[0-9]' AND source <> 'synthetic'
               AND event_ts > now() - interval '2 minutes'
+              -- not approaching yet: still take it when it flies towards the airport, is not climbing and not just passing over
+              AND (inbound OR (vertical_rate <= 0.5 AND altitude_m < 8000
+                AND (%s - latitude) * cosd(true_track) + (%s - longitude) * cosd(latitude) * sind(true_track) > 0))
               AND NOT EXISTS (SELECT 1 FROM serving.aircraft_latest o WHERE o.icao24 = a.icao24 AND o.airport <> a.airport
                 AND o.event_ts > now() - interval '2 minutes' AND (o.inbound, -o.distance_km) > (a.inbound, -a.distance_km))
-            ORDER BY inbound DESC, distance_km LIMIT 16""", (airport,))
+            ORDER BY inbound DESC, distance_km LIMIT 16""", (airport, *places[airport]))
         flights = [r[0] for r in cur.fetchall()]
         for i, callsign in enumerate(flights):
             fid = f"{callsign}-{airport}-{now:%Y%m%d%H%M}"

@@ -1,10 +1,12 @@
-"""Evidence checks. Usage: verify.py bronze | silver | timetravel | schema
+"""Evidence checks. Usage: verify.py bronze | silver | timetravel | schema | audit [alert_id]
 
 bronze      every offset up to the newest one in bronze is there exactly once (run it after killing spark-stream).
             Gaps listed in data/known_gaps.txt ("topic partition first last" per line) are shown but accepted
 silver      CDC silver tables equal the PostgreSQL source tables, including deletes
 timetravel  position count now and in an older snapshot
 schema      add, rename and widen columns of a small copy of adsb_states without rewriting its data files
+audit       airspace and runways at the moment an alert was raised (default: the latest runway closure), from the Iceberg
+            snapshots of that moment, next to the current state. Snapshots are kept 3 days
 """
 import os
 import sys
@@ -70,5 +72,33 @@ elif sys.argv[1] == "schema":
     print(f"data files untouched: {untouched}; old values unchanged: {same_values}; old rows with squawk = NULL: {old_rows}; new rows: {new_rows}")
     spark.sql(f"SELECT * FROM {t} ORDER BY squawk DESC NULLS LAST LIMIT 3").show()
     spark.sql(f"DROP TABLE {t} PURGE")
+elif sys.argv[1] == "audit":
+    dsn = dict(p.split("=", 1) for p in os.environ["POSTGRES_DSN"].split())
+    which = f"alert_id = {int(sys.argv[2])}" if len(sys.argv) > 2 else "alert_type = 'RUNWAY_UNAVAILABLE'"
+    alert = (spark.read.format("jdbc").option("url", f"jdbc:postgresql://{dsn['host']}/{dsn['dbname']}")
+             .option("user", dsn["user"]).option("password", dsn["password"])
+             .option("query", f"SELECT * FROM serving.alerts WHERE {which} ORDER BY first_seen DESC, alert_id LIMIT 1").load().first())
+    if alert is None:
+        sys.exit("no such alert")
+    at = alert.first_seen
+    print(f"ALERT {alert.alert_id} {alert.alert_type} at {at} UTC: {alert.message}")
+
+    def snapshot(table):
+        s = spark.sql(f"SELECT snapshot_id, committed_at FROM lake.silver.{table}.snapshots WHERE committed_at <= TIMESTAMP '{at}' ORDER BY committed_at DESC LIMIT 1").first()
+        if s is None:
+            sys.exit(f"{table}: no snapshot that old is left")
+        print(f"  {table}: snapshot {s.snapshot_id} of {s.committed_at} UTC")
+        return f"lake.silver.{table} VERSION AS OF {s.snapshot_id}"
+
+    positions, runways = snapshot("adsb_states"), snapshot("runway_status")
+    sky = f"""FROM (SELECT *, row_number() OVER (PARTITION BY icao24 ORDER BY event_ts DESC) AS rn FROM {positions}
+        WHERE airport = '{alert.airport}' AND event_ts > TIMESTAMP '{at}' - INTERVAL 2 MINUTES) WHERE rn = 1"""
+    seen = spark.sql(f"SELECT count(*) AS n, count_if(inbound) AS inbound, max(event_ts) AS newest {sky}").first()
+    print(f"{alert.airport} at that moment: {seen.n} aircraft, {seen.inbound} inbound, newest position {seen.newest} UTC")
+    spark.sql(f"SELECT callsign, round(distance_km, 1) AS km, round(altitude_m) AS alt_m, round(velocity_ms * 3.6) AS kmh, eta {sky} AND inbound ORDER BY distance_km LIMIT 10").show(truncate=False)
+    spark.sql(f"""SELECT runway_id, t.status AS status_then, t.reason AS reason_then, n.status AS status_now
+        FROM (SELECT * FROM {runways}) t FULL JOIN lake.silver.runway_status n USING (runway_id)
+        WHERE coalesce(t.airport_icao, n.airport_icao) = '{alert.airport}' ORDER BY 1""").show(truncate=False)
+    ok = seen.n > 0 and seen.newest <= at
 print("VERIFIED" if ok else "MISMATCH")
 sys.exit(not ok)

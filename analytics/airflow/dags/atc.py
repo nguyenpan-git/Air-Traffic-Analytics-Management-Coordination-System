@@ -74,7 +74,9 @@ def build_gold():
 
     @task.bash(retries=0)
     def dbt_build():
-        return f"{DBT} build"
+        # Marquez only keeps columns it knows, and dbt-ol reads them from the dbt docs catalog
+        catalog = f"{DBT.replace('dbt-ol', 'dbt')} docs generate && " if LINEAGE else ""
+        return f"{catalog}{DBT} build"
 
     @task.bash(retries=0)
     def gold_gate():

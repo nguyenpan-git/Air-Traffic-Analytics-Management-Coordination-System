@@ -12,6 +12,13 @@ models:
   - name: dim_runways
     description: Đường băng từ OurAirports, mỗi đầu đường băng một dòng.
     columns: [{name: runway_key, data_tests: [unique, not_null]}]
+  - name: dim_aircraft
+    description: Mỗi dòng là một tàu bay có trong BTS. Loại máy bay và năm sản xuất lấy từ danh mục đăng ký của FAA, để trống nếu FAA không còn lưu.
+    columns:
+      - name: aircraft_key
+        data_tests: [unique, not_null]
+      - name: model
+        data_tests: [{not_null: {config: {severity: warn, warn_if: ">300"}}}]
   - name: fact_historical_flights
     description: Mỗi dòng là một chặng bay theo lịch của BTS. Không ghép với máy bay ADS-B trực tiếp vì khác thời gian.
     columns:
@@ -25,6 +32,8 @@ models:
         data_tests: [not_null, {relationships: {arguments: {to: ref('dim_date'), field: date_key}}}]
       - name: airline_key
         data_tests: [not_null, {relationships: {arguments: {to: ref('dim_airlines'), field: airline_key}}}]
+      - name: tail_number
+        data_tests: [{relationships: {arguments: {to: ref('dim_aircraft'), field: aircraft_key}}}]
       - name: origin_key
         data_tests: [not_null, {relationships: {arguments: {to: ref('dim_airports'), field: airport_key}}}]
       - name: dest_key

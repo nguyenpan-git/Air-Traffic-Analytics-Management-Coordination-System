@@ -1,6 +1,8 @@
 """Live radar, alerts and historical performance."""
 import base64
 import csv
+import gzip
+import json
 import os
 import re
 
@@ -48,10 +50,14 @@ def load_reference():
         airlines = {r[4]: r[1] for r in sorted(csv.reader(f), key=lambda r: r[7] == "Y") if len(r[4]) == 3}
     with open("/app/seeds/airline_corrections.csv", encoding="utf-8") as f:
         airlines.update({r["icao"]: r["name"] for r in csv.DictReader(f)})
-    return airports, strips, airlines
+    with gzip.open("/app/reference/aircraft.csv.gz", "rt", encoding="utf-8") as f:
+        types = {r["icao24"]: f"{r['manufacturer']} {r['model']}" for r in csv.DictReader(f)}
+    with open("/app/reference/airspace.geojson", encoding="utf-8") as f:
+        areas = [a for a in json.load(f)["features"] if a["properties"]["kind"] == "FIR" or a["properties"]["ident"] in codes]
+    return airports, strips, airlines, types, areas
 
 
-AIRPORTS, STRIPS, AIRLINES = load_reference()
+AIRPORTS, STRIPS, AIRLINES, AIRCRAFT, AIRSPACE = load_reference()
 
 
 def pg(sql, *args):
@@ -146,6 +152,7 @@ def radar(airport, pos, involved, closed):
     p["angle"] = -p.true_track.fillna(0).astype(float)  # deck.gl turns counter-clockwise
     p["icon"] = [PLANE] * len(p)
     p["airline"] = p.callsign.str[:3].map(AIRLINES).fillna("")
+    p["type"] = ("\n" + p.icao24.map(AIRCRAFT)).fillna("")
     p["alt"], p["kmh"], p["distance_km"] = p.altitude_m.round(), (p.velocity_ms * 3.6).round(), p.distance_km.round()
     p["note"] = [("Đang bị cảnh báo" if a else "") + (" (máy bay giả lập)" if s == "synthetic" else "") for a, s in zip(p.alerted, p.source)]
     p = p.fillna({c: 0 for c in p.select_dtypes("number").columns})
@@ -153,7 +160,10 @@ def radar(airport, pos, involved, closed):
     strips["color"] = [RED if closed & set(e) else [225, 232, 240] for e in strips.ends]
     here = pd.DataFrame([{"lat": lat, "lon": lon, "name": airport, "color": RED if closed else GRAY}])
     rings = pd.DataFrame({"lat": [lat] * 2, "lon": [lon] * 2, "r": [50000, 100000]})
+    outline = lambda kind, fill, line: pdk.Layer("GeoJsonLayer", [a for a in AIRSPACE if a["properties"]["kind"] == kind], filled=kind == "TMA",
+                                                 get_fill_color=fill, get_line_color=line, line_width_min_pixels=1)
     layers = [
+        outline("TMA", [144, 133, 233, 14], [144, 133, 233, 90]), outline("FIR", [0, 0, 0, 0], [25, 158, 112, 200]),
         pdk.Layer("ScatterplotLayer", rings, get_position="[lon, lat]", get_radius="r", filled=False, stroked=True,
                   get_line_color=[90, 105, 120], line_width_min_pixels=1),
         pdk.Layer("ScatterplotLayer", here, get_position="[lon, lat]", get_radius=6000, filled=False, stroked=True,
@@ -166,9 +176,10 @@ def radar(airport, pos, involved, closed):
                   filled=False, stroked=True, get_line_color=RED, line_width_min_pixels=2),
         pdk.Layer("IconLayer", p[~p.on_ground], get_position="[longitude, latitude]", get_icon="icon", get_size=24, get_angle="angle", get_color="color", pickable=True)]
     st.pydeck_chart(pdk.Deck(layers, initial_view_state=pdk.ViewState(latitude=lat, longitude=lon, zoom=7.45), map_style=None,
-                             tooltip={"text": "{callsign} {airline}\n{alt} m, {kmh} km/h\nCách sân bay {distance_km} km\n{note}"}),
+                             tooltip={"text": "{callsign} {airline}{type}\n{alt} m, {kmh} km/h\nCách sân bay {distance_km} km\n{note}"}),
                     height=600, key=f"radar-{airport}")
-    st.caption(":orange[✈] đang tiếp cận · :blue[✈] máy bay khác · :gray[•] trên mặt đất · :red[◯] đang bị cảnh báo · :red[━] đường băng đóng · vòng xám: 50 km và 100 km")
+    st.caption(":orange[✈] đang tiếp cận · :blue[✈] máy bay khác · :gray[•] trên mặt đất · :red[◯] đang bị cảnh báo · :red[━] đường băng đóng · vòng xám: 50 km và 100 km · "
+               ":violet[▱] vùng tiếp cận TMA (Class B) · :green[━] ranh giới FIR (trung tâm ZLA)")
 
 
 def arrivals(airport, pos, slots, alerts):
@@ -340,6 +351,18 @@ def history():
     b.line_chart(lake(f"""SELECT scheduled_departure_hour "Giờ địa phương", avg(propagated_delay_min) "Trễ từ chặng trước"
         FROM fact_historical_flights WHERE NOT cancelled AND {where} GROUP BY 1 HAVING count(*) >= 100 ORDER BY 1""", *args),
                  x="Giờ địa phương", y="Trễ từ chặng trước")
+    st.subheader("Đội tàu bay theo hãng")
+    st.dataframe(lake(f"""WITH fleet AS (SELECT airline_key, aircraft_key, count(*) AS flights
+            FROM fact_historical_flights JOIN dim_aircraft ON aircraft_key = tail_number WHERE {where} GROUP BY 1, 2),
+        kinds AS (SELECT airline_key, model, row_number() OVER (PARTITION BY airline_key ORDER BY count(*) DESC, model) AS rn
+            FROM fleet JOIN dim_aircraft USING (aircraft_key) WHERE model IS NOT NULL GROUP BY 1, 2)
+        SELECT airline_name "Hãng", count(*) "Số tàu bay", avg(year(current_date) - year_built) "Tuổi trung bình (năm)", max(top) "Loại nhiều nhất",
+            1e0 * sum(flights) / count(*) "Chuyến mỗi tàu bay"
+        FROM fleet JOIN dim_aircraft USING (aircraft_key) JOIN dim_airlines USING (airline_key)
+            LEFT JOIN (SELECT airline_key, model AS top FROM kinds WHERE rn = 1) USING (airline_key)
+        GROUP BY 1 ORDER BY 2 DESC""", *args), hide_index=True, column_config={
+            c: st.column_config.NumberColumn(format="%.1f") for c in ("Tuổi trung bình (năm)", "Chuyến mỗi tàu bay")})
+    st.caption("Loại máy bay và năm sản xuất: danh mục đăng ký của FAA, ghép theo số đăng ký. Tàu bay không còn trong danh mục thì không có loại và tuổi.")
 
 
 def quality():
