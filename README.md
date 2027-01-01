@@ -1,6 +1,6 @@
 # Hệ thống phân tích, quản lý và điều phối giao thông hàng không
 
-Bản thử nghiệm theo tab MAIN của Project Brief. Hệ thống giám sát máy bay quanh San Diego (KSAN), **mô phỏng** cảnh báo điều phối và phân tích lịch sử đúng giờ. Không dùng cho điều hành bay thật.
+Hệ thống giám sát máy bay quanh San Diego (KSAN), **mô phỏng** cảnh báo điều phối và phân tích lịch sử đúng giờ. Không dùng cho điều hành bay thật.
 
 ![Radar](docs/radar.png)
 
