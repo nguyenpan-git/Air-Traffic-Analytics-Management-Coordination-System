@@ -29,6 +29,7 @@ flowchart LR
     OS[OpenSky]
     PG[(PostgreSQL ops)]
     FILES[BTS, OurAirports,<br/>OpenFlights, FAA]
+    PH[(PostgreSQL<br/>history, reference)]
   end
   subgraph Luồng sự kiện
     P[Producer] --> K[(Kafka<br/>3 broker)]
@@ -41,7 +42,8 @@ flowchart LR
     B[Spark batch]
   end
   K --> S
-  FILES --> B
+  FILES -- COPY --> PH
+  PH -- JDBC --> B
   subgraph Lakehouse [Lakehouse: Iceberg trên SeaweedFS]
     BR[(Bronze)] --> SI[(Silver)] --> AU[(gold_audit)] --> GO[(Gold)]
   end
@@ -57,7 +59,7 @@ flowchart LR
 Có hai đường dữ liệu:
 
 - **Đường nóng** (vài giây): Kafka → Spark Streaming → PostgreSQL serving → radar.
-- **Đường lạnh** (theo lịch): file → Spark batch → Silver → dbt → Gold → Trino → Superset và tab lịch sử.
+- **Đường lạnh** (theo lịch): file → PostgreSQL → Spark JDBC → Bronze, Silver → dbt → Gold → Trino → Superset và tab lịch sử.
 
 Hai đường gặp nhau ở Silver. Cảnh báo sinh ra ở đường nóng được chép về Silver để phân tích cùng dữ liệu lịch sử.
 
@@ -67,7 +69,7 @@ Hai đường gặp nhau ở Silver. Cảnh báo sinh ra ở đường nóng đ�
 |---|---|---|---|
 | Kafka (KRaft) | 4.3.1 | Bộ đệm sự kiện | Tách nguồn khỏi nơi xử lý; đọc lại được khi Spark dừng |
 | Debezium | 3.6.3 | Bắt thay đổi từ PostgreSQL | Đọc từ WAL nên thấy cả lệnh xóa và không phải truy vấn định kỳ |
-| PostgreSQL | 18.6 | Nguồn vận hành và bảng phục vụ radar | Radar cần đọc nhanh vài trăm dòng mới nhất, việc mà Iceberg không hợp |
+| PostgreSQL | 18.6 | Nguồn vận hành, nguồn lịch sử và danh mục, bảng phục vụ radar | Radar cần đọc nhanh vài trăm dòng mới nhất, việc mà Iceberg không hợp |
 | Spark | 4.1.3 | Xử lý luồng và lô | Một engine, dùng chung quy tắc cho cả hai |
 | Iceberg | 1.11.0 | Định dạng bảng | `MERGE`, Time Travel, đổi cấu trúc mà không ghi lại dữ liệu |
 | SeaweedFS | 4.44 | Lưu trữ kiểu S3 | Nhẹ, đủ cho một máy |
@@ -203,7 +205,16 @@ flowchart LR
 
 Ngày logic của Airflow quyết định tháng cần nạp, nên chạy lại hoặc chạy bù luôn cho cùng kết quả. Tác vụ nạp, xuất bản và bảo trì được thử lại 2 lần; các bước kiểm tra thì dừng ngay khi sai. Tác vụ hỏng được báo qua Discord.
 
-**Nạp lịch sử và JDBC.** BTS phát hành dưới dạng CSV nên được đọc thẳng từ file; đưa qua một cơ sở dữ liệu trung gian chỉ tốn thêm một bước. Spark JDBC được dùng ở nơi nguồn thật sự là cơ sở dữ liệu: `sync_events` đọc cảnh báo từ PostgreSQL theo mốc thay đổi gần nhất. Cơ chế đọc song song được đo riêng ở mục 8.
+**Nạp lịch sử và danh mục qua JDBC.** BTS, OurAirports, OpenFlights và FAA phát hành dưới dạng file. `batch.py` đưa chúng vào lakehouse qua hai bước:
+
+1. Chép file vào PostgreSQL bằng lệnh `COPY`, giữ nguyên dạng chữ: `history.bts_flights` và 5 bảng trong schema `reference`.
+2. Spark đọc các bảng này qua JDBC rồi ghi vào Iceberg. BTS được đọc bằng 4 kết nối, chia theo `partitionColumn=row_id` với `lowerBound` và `upperBound` là số dòng đầu và cuối của tháng. Danh mục nhỏ nên chỉ cần một kết nối.
+
+- **Chọn 4 kết nối** vì Spark chạy trên 4 luồng; bài đo ở mục 8 cho thấy 8 kết nối không nhanh hơn đáng kể.
+- **Bảng `UNLOGGED`:** PostgreSQL không ghi chúng vào WAL. Nếu ghi, một lần nạp lớn lúc Debezium đang tắt có thể làm WAL vượt giới hạn 2 GB và mất replication slot. Đổi lại, các bảng này bị làm rỗng nếu PostgreSQL dừng đột ngột; chạy lại `batch.py` là có lại từ file, còn dữ liệu trong lakehouse không bị ảnh hưởng.
+- **Kiểm tra:** số dòng ở bronze phải bằng số dòng trong PostgreSQL, nếu không thì dừng trước khi ghi silver.
+
+Ngoài ra, `sync_events` cũng dùng JDBC để đọc cảnh báo từ PostgreSQL theo mốc thay đổi gần nhất. Đi qua PostgreSQL tốn thêm một bước so với đọc thẳng file, nhưng đúng yêu cầu của Brief và giống trường hợp thực tế, khi dữ liệu lịch sử nằm trong cơ sở dữ liệu.
 
 ## 7. Phục vụ người dùng
 
@@ -224,6 +235,7 @@ Ngày logic của Airflow quyết định tháng cần nạp, nên chạy lại 
 | Mở đường băng → cảnh báo tự đóng | Trung vị 10,5 giây, chậm nhất 12,1 giây (8 lần, 31/12/2026) |
 | Chạy liên tục phần radar | 65 phút (01/01/2027): không dịch vụ nào khởi động lại, RAM của Spark đi ngang trong khoảng 2,06–2,18 GB |
 | Không mất, không trùng sau lượt chạy đó | `verify.py bronze` và `verify.py silver` đạt. 45 bản ghi mất từ tháng 12/2026 được ghi riêng trong `data/known_gaps.txt` |
+| Nạp BTS và danh mục qua JDBC | 1.810.625 chuyến và 5 bảng danh mục giống hệt từng dòng so với khi đọc thẳng từ file (02/01/2027) |
 | Spark tuning | [tuning_results.md](tuning_results.md) |
 | Đọc PostgreSQL song song bằng Spark JDBC | [jdbc_results.md](jdbc_results.md) |
 | Sqoop so với Spark JDBC, MapReduce so với PySpark | [hadoop_results.md](hadoop_results.md) |
@@ -267,5 +279,5 @@ Combiner giảm số bản ghi qua shuffle từ 1.769.836 xuống 1.017. Trên d
 |---|---|---|
 | HDFS/Hive hoặc S3 | S3 (SeaweedFS) | Brief cho chọn một; HDFS chỉ dùng trong bài đo |
 | Sqoop, MapReduce | Chỉ chạy trong bài đo, không thuộc pipeline | Brief ghi là tùy chọn; Sqoop đã ngừng phát triển |
-| Danh mục qua Bronze | Nạp thẳng vào Silver | File gốc đã nằm trong repo, không cần thêm một bản sao |
+| Danh mục qua Bronze | Nạp thẳng vào Silver | Bản nguyên gốc đã nằm trong repo và trong PostgreSQL (`reference`) |
 | DuckDB, Power BI | Không dùng | Brief ghi là thay thế; đã có Trino và Superset |

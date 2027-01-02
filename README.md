@@ -18,7 +18,7 @@ flowchart LR
   S --> B[(Iceberg bronze, silver)]
   S --> V[(PostgreSQL serving)] --> ST[Streamlit radar]
   S -. bản ghi lỗi .-> Q[adsb-dlq]
-  BTS[BTS, OurAirports, OpenFlights, FAA] --> SB[Spark batch] --> B
+  BTS[BTS, OurAirports, OpenFlights, FAA] -- COPY --> PH[(PostgreSQL<br/>history, reference)] -- Spark JDBC --> SB[Spark batch] --> B
   B --> G1{Cổng chất lượng} --> DBT[dbt gold_audit] --> G2{Cổng chất lượng} --> G[(gold)]
   G --> T[Trino] --> SU[Superset]
   T --> ST
@@ -61,6 +61,8 @@ Máy Mac/Linux chưa được thử.
 | `data/adsb/` | Vị trí máy bay | Không | `MODE=live` gọi OpenSky và tự lưu bản sao vào đây |
 | `data/bts/` | Lịch sử chuyến bay, khoảng 93 MB | Không | Airflow tự tải từ trang BTS |
 | PostgreSQL | Lịch bay, slot, cửa, đường băng | Không | Sinh bằng lệnh `sim seed` ở mục Demo |
+
+BTS và danh mục được chép từ file vào PostgreSQL (schema `history`, `reference`), rồi Spark đọc qua JDBC để ghi vào lakehouse. BTS được đọc bằng 4 kết nối song song.
 
 OpenSky không cần tài khoản cho khoảng 30 phút dữ liệu trực tiếp mỗi ngày. Hết hạn mức thì đổi `MODE=replay` trong `.env` để phát lại phần đã lưu, rồi chạy `docker compose --profile streaming up -d producer`.
 
@@ -156,7 +158,7 @@ docker compose --profile lineage --profile auxiliary up -d marquez marquez-web a
 ## Vận hành
 
 - **Cập nhật từ bản cũ:** sau `git pull`, chạy lại `setup.ps1 live` rồi `setup.ps1 history` để build image và nạp danh mục mới. Dữ liệu đã có vẫn giữ.
-- **Nạp lại một tháng:** `docker compose run --rm spark /app/lakehouse/batch.py bts 2026-08`. Chỉ thay dữ liệu của tháng đó.
+- **Nạp lại một tháng:** `docker compose run --rm spark /app/lakehouse/batch.py bts 2026-08`. Chỉ thay dữ liệu của tháng đó. Nếu số dòng trong PostgreSQL và bronze khác nhau, lệnh báo lỗi và không đụng tới silver.
 - **Cổng chất lượng báo lỗi:** `build_gold` dừng, bảng `gold` giữ bản cũ. Xem tab "Chất lượng dữ liệu" hoặc bảng `serving.dq_results`.
 - **Replication slot phình to:** thường do Debezium dừng. Kiểm tra bằng
   `SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) FROM pg_replication_slots;`
